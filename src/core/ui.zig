@@ -443,6 +443,13 @@ pub const Ui = struct {
     pub fn cursor(self: *Ui) tree_mod.Cursor {
         var cur = self.input.hover;
         while (self.tree.get(cur)) |n| : (cur = n.parent) {
+            // A code editor answers per position (gutter marks, scrollbar, Ctrl+name).
+            var it = self.editors.iterator();
+            while (it.next()) |e| {
+                if (!Handle.eql(e.ptr.node, cur)) continue;
+                const r = self.tree.absoluteRect(cur) orelse continue;
+                return e.ptr.cursorAt(self.input.pointer_x - r.x, self.input.pointer_y - r.y, self.input.mods.ctrl or self.input.mods.gui);
+            }
             if (n.cursor != .default) return n.cursor;
         }
         return .default;

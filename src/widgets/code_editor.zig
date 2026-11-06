@@ -113,7 +113,7 @@ const mark_w: f32 = 16;
 const run_w: f32 = 14;
 
 /// What a gutter mark looks like. The host decides what it means.
-pub const MarkKind = enum { breakpoint, breakpoint_disabled, breakpoint_conditional, breakpoint_unverified, arrow, run };
+pub const MarkKind = enum { breakpoint, breakpoint_disabled, breakpoint_conditional, breakpoint_unverified, arrow, run, run_comptime };
 
 /// A mark in the gutter's marks column (`CodeEditor.setGutterMarks`).
 pub const Mark = struct { line: usize, kind: MarkKind };
@@ -313,6 +313,9 @@ pub const CodeEditor = struct {
         on_gutter: ?event.Callback = null,
         /// A click in the run column (the 0-based line is `gutter_click_line`).
         on_run: ?event.Callback = null,
+        /// Show the pointer (hand) cursor over a name while Ctrl (Cmd) is held: the host handles
+        /// Ctrl+click as go to definition.
+        link_cursor: bool = false,
         on_key: ?event.Callback = null,
         on_edit: ?event.Callback = null,
         colors: ?EditorColors = null,
@@ -389,6 +392,7 @@ pub const CodeEditor = struct {
             .gutter_marks = o.gutter_marks,
             .on_gutter = o.on_gutter,
             .on_run = o.on_run,
+            .link_cursor = o.link_cursor,
             .auto_indent = o.auto_indent,
             .on_change = o.on_change,
             .on_find = o.on_find,
@@ -1079,9 +1083,40 @@ pub const CodeEditor = struct {
         if (line >= self.editor.doc.lineCount()) return null;
         // Only a line that has a run mark answers.
         for (self.marks) |ml| for (ml.items) |mk| {
-            if (mk.kind == .run and mk.line == line) return line;
+            if ((mk.kind == .run or mk.kind == .run_comptime) and mk.line == line) return line;
         };
         return null;
+    }
+
+    fn isIdentByte(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '_' or c == '@';
+    }
+
+    /// The cursor to show with the pointer at node-local (`local_x`, `local_y`): the hand over
+    /// anything that reacts to a click that is not text (the run and breakpoint columns, fold
+    /// arrows, and a name while Ctrl/Cmd is held when `link_cursor` is on), the arrow over the
+    /// scrollbar, else the text cursor.
+    pub fn cursorAt(self: *CodeEditor, local_x: f32, local_y: f32, ctrl: bool) @import("../core/tree.zig").Cursor {
+        const text_cursor: @import("../core/tree.zig").Cursor = .text;
+        if (!self.props.enabled) return text_cursor;
+        const m = self.metrics() orelse return text_cursor;
+        const geo = self.geometry(m);
+        const node_w = self.ui.tree.get(self.node).?.rect.w;
+        if (local_x >= node_w - scrollbar_hit_w and self.scrollbar(m, geo) != null) return .default;
+        if (self.props.gutter_marks) {
+            if (self.runColumnLine(local_x, local_y) != null) return .pointer;
+            if (self.markColumnLine(local_x, local_y) != null) return .pointer;
+        }
+        if (self.props.folding and self.foldColumnLine(local_x, local_y) != null) return .pointer;
+        if (ctrl and self.props.link_cursor and local_x >= geo.pad.l + geo.gutter_w) {
+            const off = self.offsetAtPoint(local_x, local_y);
+            const line = self.editor.doc.lineOfOffset(off);
+            const text = self.editor.doc.lineText(line) catch return text_cursor;
+            const col = off - self.editor.doc.lineStart(line);
+            const on_name = (col < text.len and isIdentByte(text[col])) or (col > 0 and col - 1 < text.len and isIdentByte(text[col - 1]));
+            if (on_name) return .pointer;
+        }
+        return text_cursor;
     }
 
     /// The center of display row `row`'s run cell (for hosts that script or test clicks on it).
@@ -1103,11 +1138,13 @@ pub const CodeEditor = struct {
     fn drawMarks(self: *CodeEditor, list: *DrawList, m: Metrics, gutter: Rect, row_y: f32, line: usize) draw_list.Error!void {
         var best: ?MarkKind = null;
         var has_run = false;
+        var run_is_comptime = false;
         for (self.marks) |ml| {
             for (ml.items) |mk| {
                 if (mk.line != line) continue;
-                if (mk.kind == .run) {
+                if (mk.kind == .run or mk.kind == .run_comptime) {
                     has_run = true;
+                    run_is_comptime = mk.kind == .run_comptime;
                     continue;
                 }
                 // An arrow shows over a breakpoint on the same line.
@@ -1120,7 +1157,7 @@ pub const CodeEditor = struct {
             const rx = gutter.x + run_w / 2;
             const ry = row_y + m.line_h / 2;
             const h: f32 = @min(m.line_h * 0.30, 5);
-            const paint = Paint.solid(colors.mark_run);
+            const paint = Paint.solid(if (run_is_comptime) colors.mark_run_comptime else colors.mark_run);
             // Vertical strokes that get shorter to the right: a filled triangle pointing right.
             const w: f32 = h * 1.5;
             var k: f32 = 0;
@@ -1149,7 +1186,7 @@ pub const CodeEditor = struct {
                 try list.fillRoundedRect(.{ .x = cx - r, .y = cy - r, .w = r * 2, .h = r * 2 }, .{ 2, 2, 2, 2 }, paint);
                 try list.fillRect(.{ .x = cx - 1, .y = cy - 1, .w = 2, .h = 2 }, Paint.solid(colors.gutter_background));
             },
-            .run => {},
+            .run, .run_comptime => {},
             .arrow => {
                 const paint = Paint.solid(colors.mark_arrow);
                 try list.line(.{ .x = cx - 5, .y = cy }, .{ .x = cx + 4, .y = cy }, 2, paint);
@@ -1862,6 +1899,8 @@ pub const CodeEditor = struct {
         on_gutter: ?event.Callback = null,
         /// A click in the run column, left of the marks (same line field).
         on_run: ?event.Callback = null,
+        /// The hand cursor over names while Ctrl (Cmd) is held (the host handles Ctrl+click).
+        link_cursor: bool = false,
         /// Fold arrows in the gutter and fold commands (regions come from indentation).
         folding: bool = false,
         /// Called after each user edit (typing, deleting, paste, undo/redo).
@@ -1980,6 +2019,39 @@ test "gutter marks draw per owner, a click in the marks column reports its line,
     // exec_line is a whole-line decoration like the build output tints.
     try ed.setDecorations(3, &.{.{ .start = 2, .end = 3, .kind = .exec_line }});
     try r.frame();
+}
+
+test "the cursor is a hand over the run and breakpoint columns and (with Ctrl) over names, an arrow over the scrollbar, else the text cursor" {
+    const r = try Rig.init();
+    defer r.deinit();
+    const ed = try r.ui.add(CodeEditor, r.ui.tree.root, .{ .style = .{ .grow = 1 }, .label = "t", .gutter_marks = true, .link_cursor = true });
+    const text = try r.ui.gpa.alloc(u8, 300 * 12);
+    for (0..300) |i| @memcpy(text[i * 12 ..][0..12], "const x = 1\n");
+    try ed.loadText(text, true);
+    try ed.setGutterMarks(3, &.{ .{ .line = 1, .kind = .run }, .{ .line = 2, .kind = .run_comptime } });
+    try r.frame();
+    const T = @import("../core/tree.zig").Cursor;
+    const run1 = ed.runCellAt(1).?;
+    try std.testing.expectEqual(T.pointer, ed.cursorAt(run1.x, run1.y, false));
+    // A run cell on a line with no run mark is just gutter.
+    const run0 = ed.runCellAt(0).?;
+    try std.testing.expectEqual(T.text, ed.cursorAt(run0.x, run0.y, false));
+    const bp = ed.markCellAt(0).?;
+    try std.testing.expectEqual(T.pointer, ed.cursorAt(bp.x, bp.y, false));
+    // In the text: the I-beam, and the hand on a name only with Ctrl held.
+    const m = ed.metrics().?;
+    const geo = ed.geometry(m);
+    const in_text_x = geo.pad.l + geo.gutter_w + 3 * m.line_h * 0.5; // inside "const"
+    const y = geo.pad.t + m.line_h * 1.5;
+    try std.testing.expectEqual(T.text, ed.cursorAt(in_text_x, y, false));
+    try std.testing.expectEqual(T.pointer, ed.cursorAt(in_text_x, y, true));
+    // Over the scrollbar (the editor is long): the arrow.
+    const node_w = r.ui.tree.get(ed.node).?.rect.w;
+    try std.testing.expectEqual(T.default, ed.cursorAt(node_w - 4, y, false));
+    // Through the Ui: the pointer over the run cell asks for the hand.
+    const abs = r.ui.tree.absoluteRect(ed.node).?;
+    r.ui.pointerMove(abs.x + run1.x, abs.y + run1.y);
+    try std.testing.expectEqual(T.pointer, r.ui.cursor());
 }
 
 test "wheel scrolling away from the caret sticks, even while an IME reports empty compositions" {

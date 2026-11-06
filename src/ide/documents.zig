@@ -278,7 +278,7 @@ pub const Documents = struct {
         defer self.gpa.free(targets);
         var marks: std.ArrayListUnmanaged(@import("../widgets/code_editor.zig").Mark) = .empty;
         defer marks.deinit(self.gpa);
-        for (targets) |t| marks.append(self.gpa, .{ .line = t.line - 1, .kind = .run }) catch return;
+        for (targets) |t| marks.append(self.gpa, .{ .line = t.line - 1, .kind = if (t.kind == .main) .run else .run_comptime }) catch return;
         ed.setGutterMarks(run_owner, marks.items) catch {};
     }
 
@@ -343,6 +343,7 @@ pub const Documents = struct {
             .gutter_marks = true,
             .on_gutter = .bind(self, onGutter),
             .on_run = .bind(self, onRun),
+            .link_cursor = true,
         });
         find_bar.attach(ed);
         if (self.hover) |h| try h.attach(ed);

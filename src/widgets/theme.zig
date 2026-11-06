@@ -87,8 +87,10 @@ pub const EditorColors = struct {
     mark_breakpoint: Color = Color.rgb(0xe0, 0x4a, 0x4a),
     mark_dim: Color = Color.rgb(0x8a, 0x8d, 0x94),
     mark_arrow: Color = Color.rgb(0xf0, 0xd0, 0x40),
-    /// The run/play triangle (the run column of the gutter).
+    /// The run/play triangle of `main` (the run column of the gutter).
     mark_run: Color = Color.rgb(0x4c, 0xc3, 0x6a),
+    /// The comptime run triangle (a `comptime` block or function): blue, apart from the runtime green.
+    mark_run_comptime: Color = Color.rgb(0x4a, 0x9e, 0xf0),
 
     pub fn tokenColor(self: *const EditorColors, kind: syntax.TokenKind) Color {
         return self.syntax[@intFromEnum(kind)];
