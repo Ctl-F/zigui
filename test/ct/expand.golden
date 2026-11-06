@@ -19,7 +19,7 @@ stopped breakpoint
         [1] = .{ .a = 4, .b = null }
           a = 4
           b = null
-    p = &@as(expand.Outer, .{ .name = "hi"[0..2], .inner = .{ .a = 9, .b = null }, .list = .{ .{ ... }, .{ ... } } })
+    p = &@as(expand.Outer, .{ .name = "hi"[0..2], .inner = .{ .a = 9, .b = null }, .list = .{ .{ .a = 2, .b = 3 }, .{ .a = 4, .b = null } } })
       * = .{ .name = "hi"[0..2], .inner = .{ .a = 9, .b = null }, .list = .{ .{ .a = 2, .b = 3 }, .{ .a = 4, .b = null } } }
         name = "hi"[0..2]
           [0] = 104

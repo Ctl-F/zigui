@@ -390,7 +390,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1127 @@
+@@ -0,0 +1,1129 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -831,9 +831,11 @@
 +
 +fn fmtValue(sema: *Sema, val: ?Value) []u8 {
 +    const v = val orelse return gpa.dupe(u8, "<not comptime-known>") catch @panic("OOM");
-+    var buf: [400]u8 = undefined;
++    // Deep enough that a nested generated struct is written out, not shown as `{ ... }` (the
++    // compiler's own diagnostics stop at depth 3); long values are cut at the buffer's end.
++    var buf: [2000]u8 = undefined;
 +    var w = Io.Writer.fixed(&buf);
-+    w.print("{f}", .{v.fmtValueSema(sema)}) catch {};
++    w.print("{f}", .{Value.fmtValueSemaFull(.{ .val = v, .zcu = sema.pt.zcu, .opt_sema = sema, .depth = 10 })}) catch {};
 +    return gpa.dupe(u8, w.buffered()) catch @panic("OOM");
 +}
 +
