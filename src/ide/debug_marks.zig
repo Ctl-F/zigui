@@ -105,13 +105,18 @@ pub fn sync(gpa: std.mem.Allocator, docs: *documents.Documents, project: *const 
     }
 }
 
-/// Move breakpoints whose tracked line changed because of edits. True if any moved.
+/// Move breakpoints whose tracked line changed because of edits. True if any moved. Call it after
+/// the editors have updated (`Ui.update`): documents with edits the editor has not processed yet
+/// are left for the next call.
 pub fn drift(gpa: std.mem.Allocator, docs: *documents.Documents, project: *const project_mod.Project, session: *session_mod.Session) bool {
     var moved = false;
     for (docs.docs.items) |doc| {
         const ed = doc.editor;
         const trackers = ed.decos[deco_owner_trackers].items;
         if (trackers.len == 0) continue;
+        // The editor moves its trackers when it next updates. Edits made since then are not in
+        // them yet: reading the lines now would compare old positions with new text, so wait.
+        if (ed.core().doc.changes.items.len > 0 or ed.core().doc.version != ed.last_version) continue;
         const abs = absOf(gpa, project, doc.path) orelse continue;
         defer gpa.free(abs);
         var sorted = linesOf(gpa, session, abs) catch continue;
@@ -247,6 +252,19 @@ test "a breakpoint keeps following its line through rapid edits, including delet
     }
     try testing.expect(want > 0);
     try testing.expectEqual(@as(usize, 1), s.breakpoints.items.len);
+    try testing.expectEqual(want, s.breakpoints.items[0].line);
+    // Edits the editor has not processed yet: drift waits (the trackers are not up to date) and
+    // then, once the editor has updated, moves the breakpoint to the right line.
+    ed.setCaret(0, false);
+    for (0..3) |_| r.ui.key(.enter, .{}, true, false);
+    try testing.expect(!drift(testing.allocator, docs, &p, s));
+    try r.frame();
+    _ = drift(testing.allocator, docs, &p, s);
+    line = 0;
+    while (line < ed.doc.lineCount()) : (line += 1) {
+        const t = try ed.doc.lineText(line);
+        if (std.mem.indexOf(u8, t, "var string") != null) want = @intCast(line + 1);
+    }
     try testing.expectEqual(want, s.breakpoints.items[0].line);
     // Join lines again and split them: still on the text it was on.
     ed.setCaret(0, false);

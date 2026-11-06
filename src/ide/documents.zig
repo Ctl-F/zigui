@@ -103,6 +103,8 @@ pub const Documents = struct {
     on_gutter: ?GutterHook = null,
     /// A click on a run arrow of `doc` (0-based line); see `run_marks`.
     on_run: ?GutterHook = null,
+    /// Counts up whenever a document is opened (hosts redraw per-document marks when it changes).
+    opened_count: u32 = 0,
     /// Show green run arrows on `main` and `comptime` blocks of .zig files.
     run_marks: bool = true,
     /// Suggestions for every editor opened from now on (see `enableCompletion`).
@@ -367,6 +369,7 @@ pub const Documents = struct {
         doc.* = .{ .path = path_copy, .panel = panel, .editor = ed, .find = find_bar, .read_only = read_only };
         panel.user = @intFromPtr(doc);
         try self.docs.append(self.gpa, doc);
+        self.opened_count +%= 1;
         errdefer _ = self.docs.pop();
 
         var near: ?*Panel = self.anchor;

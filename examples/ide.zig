@@ -154,6 +154,7 @@ const App = struct {
     debug_after_build: bool = false,
     debug_stop_seen: u32 = 0,
     debug_ready: bool = false,
+    debug_docs_seen: u32 = 0,
     /// The Zig in use ("0.17.0") and its `lib` directory: the comptime debugger needs both.
     zig_version: []const u8 = "",
     zig_lib_dir: []const u8 = "",
@@ -278,6 +279,18 @@ const App = struct {
         }
         self.dbgp.refresh();
         if (s.state == .stopped) self.typesp.refresh();
+    }
+
+    /// After `Ui.update`: breakpoints follow the lines the edits just moved.
+    fn driftBreakpoints(self: *App) void {
+        if (!self.debug_ready) return;
+        // A document opened now needs its breakpoint marks and trackers (breakpoints loaded from
+        // .zigide/debug.zon have not been drawn in it yet).
+        if (self.docs.opened_count != self.debug_docs_seen) {
+            self.debug_docs_seen = self.docs.opened_count;
+            self.debugChanged();
+        }
+        if (ide.debug_marks.drift(self.gpa, self.docs, self.project, self.dbg.session)) self.debugChanged();
     }
 
     fn pollDebug(self: *App) void {
@@ -1721,6 +1734,7 @@ pub fn main(init: std.process.Init) !void {
         _ = ui.tick(sdl.ticks());
         app.poll();
         ui.update();
+        app.driftBreakpoints(); // the editors have moved their markers now
         if (force or ui.isDirty()) {
             const px = window.pixelSize();
             const scale = window.scale();
