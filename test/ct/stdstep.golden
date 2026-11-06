@@ -1,0 +1,19 @@
+stopped entry
+  List stdstep.zig:4
+  comptime stdstep.zig:8
+stopped step
+  ArrayList std.zig:53
+  List stdstep.zig:4
+  comptime stdstep.zig:8
+  | T = u32
+stopped step
+  mem array_list.zig:5
+  ArrayList std.zig:53
+  List stdstep.zig:4
+  comptime stdstep.zig:8
+stopped step
+  Aligned array_list.zig:632
+  ArrayList std.zig:53
+  List stdstep.zig:4
+  comptime stdstep.zig:8
+terminated

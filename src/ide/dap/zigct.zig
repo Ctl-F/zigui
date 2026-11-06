@@ -215,6 +215,7 @@ pub const Driver = struct {
 ///     break FILE LINE [if COND]   a breakpoint, optionally conditional (`i == 3`)
 ///     errors               stop when a compile error is raised
 ///     logs                 stop at every @compileLog
+///     std                  stops also in the standard library
 ///     test                 analyze like `zig test` (for blocks inside `test` declarations)
 ///     expand N             show the children of the top frame's locals, N levels deep
 ///     compiler             also show the "Compiler" scope (branch counts)
@@ -235,6 +236,7 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
     var errors = false;
     var logs = false;
     var test_mode = false;
+    var include_std = false;
     var opts: TranscriptOptions = .{};
     var breaks: std.ArrayListUnmanaged(struct { file: []const u8, line: u32, cond: []const u8 }) = .empty;
     defer breaks.deinit(gpa);
@@ -256,6 +258,8 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             logs = true;
         } else if (std.mem.eql(u8, verb, "test")) {
             test_mode = true;
+        } else if (std.mem.eql(u8, verb, "std")) {
+            include_std = true;
         } else if (std.mem.eql(u8, verb, "expand")) {
             opts.expand = try std.fmt.parseInt(u32, it.next().?, 10);
         } else if (std.mem.eql(u8, verb, "compiler")) {
@@ -278,6 +282,8 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             try breaks.append(gpa, .{ .file = f, .line = bl, .cond = cond });
         } else if (std.mem.eql(u8, verb, "run")) {
             _ = try d.call("initialize", .{ .adapterID = "zigui-test" });
+            const std_lib_dir = try std.fmt.allocPrint(gpa, "{s}/std", .{zig_lib});
+            defer gpa.free(std_lib_dir);
             const root_abs = try std.fs.path.join(gpa, &.{ dir, root });
             defer gpa.free(root_abs);
             var tfile: ?[]u8 = null;
@@ -289,6 +295,8 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
                 .cacheDir = cache,
                 .stopOnEntry = entry,
                 .testMode = test_mode,
+                .includeStd = include_std,
+                .stdRoot = std_lib_dir,
                 .target = if (target) |t| .{ .file = tfile.?, .startLine = t.a, .endLine = t.b } else null,
             });
             for (breaks.items) |b| {
@@ -343,7 +351,9 @@ fn transcript(gpa: std.mem.Allocator, d: *Driver, dir: []const u8, opts: Transcr
         const o = f.object;
         if (o.get("presentationHint") != null) continue;
         const path = client_mod.strOf(o.get("source").?.object.get("path")) orelse "";
-        const rel = if (std.mem.startsWith(u8, path, dir)) std.mem.trimStart(u8, path[dir.len..], "/") else path;
+        // A file outside the fixture folder (the standard library) is named by its base name: the
+        // lib directory differs from machine to machine.
+        const rel = if (std.mem.startsWith(u8, path, dir)) std.mem.trimStart(u8, path[dir.len..], "/") else std.fs.path.basename(path);
         try out.print(gpa, "  {s} {s}:{d}\n", .{ client_mod.strOf(o.get("name")) orelse "?", rel, client_mod.intOf(o.get("line")) orelse 0 });
         if (first) {
             top_id = client_mod.intOf(o.get("id")) orelse 0;
@@ -506,6 +516,10 @@ test "zigct: a call made twice with the same arguments is stepped both times (me
 
 test "zigct: a generated struct type opens into its fields even before anything asked for its layout" {
     try golden("typeexpand");
+}
+
+test "zigct: stepping into the standard library: a comptime declaration calling std.ArrayList(u32)" {
+    try golden("stdstep");
 }
 
 test "zigct: stop at a compile error before the stack unwinds" {

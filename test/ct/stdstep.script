@@ -1,0 +1,11 @@
+root stdstep.zig
+std
+target stdstep.zig 3 5
+entry
+run
+in
+in
+in
+out
+out
+continue

@@ -129,6 +129,8 @@ pub const Session = struct {
     /// optionally at every `@compileLog`.
     break_compile_error: bool = true,
     break_compile_log: bool = false,
+    /// A comptime session also stops in the standard library (otherwise only your files are stops).
+    comptime_std: bool = false,
     /// Gets the adapter's non-standard events (names with a `/`).
     on_custom: ?CustomHook = null,
     /// Breakpoints, in the order they were added.
@@ -461,6 +463,13 @@ pub const Session = struct {
             n += 1;
         }
         _ = self.client.request("setExceptionBreakpoints", .{ .filters = filters[0..n] }, null) catch {};
+    }
+
+    /// Step into the standard library or not (also while a comptime session runs).
+    pub fn setComptimeStd(self: *Session, on: bool) void {
+        self.comptime_std = on;
+        if (!self.isComptime() or !self.adapter_ready or !self.active()) return;
+        _ = self.client.request("zigct/setScope", .{ .includeStd = on }, null) catch {};
     }
 
     /// A non-standard request (`zigct/typeInfo`); the answer goes to `hook`.

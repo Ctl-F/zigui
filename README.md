@@ -505,6 +505,8 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   reads it (`PerThread.updateFile` hook, own ZIR cache per call); `Debug Comptime Evaluation of the
   Build` runs the artifact's real args (no wrapper, no target). Memoization is switched off while
   debugging; reified types report like declared ones; `zigct_optimize` picks the build mode.
+  Std stepping: launch `includeStd`/`stdRoot` widen the in-scope path test (`pathInScope`); the
+  `zigct/setScope` request flips it live and re-evaluates the frames on the stack.
   CT-3: the hook keeps a handle table per stop so `variables` expands struct, array, slice,
   optional, union, pointer and `type` values lazily (readers only touch keys they have
   checked: Value accessors assert); `@compileLog` and errors become output events and

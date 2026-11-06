@@ -390,7 +390,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1129 @@
+@@ -0,0 +1,1148 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -544,9 +544,19 @@
 +        return;
 +    };
 +    f.file = fl.path.toAbsolute(&zcu.comp.dirs, gpa) catch @panic("OOM");
-+    f.in_scope = (source_root.len == 0 or std.mem.startsWith(u8, f.file, source_root)) and
-+        !(launch.cache_dir.len > 0 and std.mem.startsWith(u8, f.file, launch.cache_dir));
++    f.in_scope = pathInScope(f.file);
 +}
++
++/// Is `file` (absolute) a file whose statements are stops? The project's files, plus the standard
++/// library when the user asked to step into it (the compiler's own cache never is).
++fn pathInScope(file: []const u8) bool {
++    if (launch.cache_dir.len > 0 and std.mem.startsWith(u8, file, launch.cache_dir)) return false;
++    if (source_root.len == 0 or std.mem.startsWith(u8, file, source_root)) return true;
++    return include_std and std_root.len > 0 and std.mem.startsWith(u8, file, std_root);
++}
++
++var include_std = false;
++var std_root: []const u8 = "";
 +
 +// ---- state shared with the protocol ----
 +
@@ -1393,6 +1403,13 @@
 +            } }, null);
 +        } else if (eq(cmd, "variables")) {
 +            variablesOf(rs, cmd, int(args, "variablesReference") orelse 1);
++        } else if (eq(cmd, "zigct/setScope")) {
++            // Step into the standard library (or not) from now on, frames already on the stack included.
++            include_std = boolean(args, "includeStd") orelse include_std;
++            for (frames.items) |*f| {
++                if (f.resolved) f.in_scope = pathInScope(f.file);
++            }
++            respond(rs, cmd, true, .{ .includeStd = include_std }, null);
 +        } else if (eq(cmd, "zigct/typeInfo")) {
 +            typeInfo(rs, cmd, int(args, "id") orelse -1);
 +        } else if (eq(cmd, "exceptionInfo")) {
@@ -1424,6 +1441,8 @@
 +    stop_on_entry = boolean(args, "stopOnEntry") orelse false;
 +    launch.test_mode = boolean(args, "testMode") orelse false;
 +    launch.memoize = boolean(args, "memoize") orelse false;
++    include_std = boolean(args, "includeStd") orelse false;
++    if (str(args, "stdRoot")) |r| std_root = gpa.dupe(u8, r) catch "";
 +    if (field(args, "inject")) |inj| {
 +        if (str(inj, "file")) |f| inject_file = gpa.dupe(u8, f) catch "";
 +        if (str(inj, "text")) |t| inject_text = gpa.dupe(u8, t) catch "";

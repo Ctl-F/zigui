@@ -451,6 +451,8 @@ pub const Debugger = struct {
         else
             try std.fmt.allocPrint(gpa, "{s}/.cache/zigui-ide/zigct/cache", .{home});
         defer gpa.free(cache);
+        const std_root = try std.fmt.allocPrint(gpa, "{s}/std", .{opts.zig_lib_dir});
+        defer gpa.free(std_root);
         const Target = struct { file: []const u8, startLine: u32, endLine: u32 };
         const Inject = struct { file: []const u8, text: []const u8 };
         const launch = try std.json.Stringify.valueAlloc(gpa, .{
@@ -459,6 +461,8 @@ pub const Debugger = struct {
             .cacheDir = cache,
             .stopOnEntry = opts.stop_on_entry,
             .testMode = opts.test_mode,
+            .includeStd = self.session.comptime_std,
+            .stdRoot = std_root,
             .target = if (opts.whole_build) null else @as(?Target, .{ .file = opts.file, .startLine = opts.start_line, .endLine = opts.end_line }),
             .inject = if (opts.inject_text.len > 0) @as(?Inject, .{ .file = opts.file, .text = opts.inject_text }) else null,
         }, .{ .emit_null_optional_fields = false });

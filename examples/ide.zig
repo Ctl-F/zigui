@@ -525,6 +525,9 @@ const App = struct {
             s.break_compile_log = !s.break_compile_log;
             s.sendExceptionFilters();
             self.setStatus("comptime debugging {s} at @compileLog", .{if (s.break_compile_log) "stops" else "does not stop"});
+        } else if (eq(u8, name, "debug.toggle_comptime_std")) {
+            s.setComptimeStd(!s.comptime_std);
+            self.setStatus("comptime debugging {s} into the standard library", .{if (s.comptime_std) "steps" else "does not step"});
         } else if (eq(u8, name, "debug.toggle_compile_error")) {
             s.break_compile_error = !s.break_compile_error;
             s.sendExceptionFilters();
@@ -1572,6 +1575,7 @@ pub fn main(init: std.process.Init) !void {
         .{ "debug.comptime_call", "Run Function at Comptime with Arguments..." },
         .{ "debug.comptime_build", "Debug Comptime Evaluation of the Build" },
         .{ "debug.toggle_compile_log", "Comptime: Stop at @compileLog (toggle)" },
+        .{ "debug.toggle_comptime_std", "Comptime: Step into the Standard Library (toggle)" },
         .{ "debug.toggle_compile_error", "Comptime: Stop at Compile Errors (toggle)" },
         .{ "zig.build_zigct", "Build Comptime Debugger (zigct)" },
         .{ "debug.toggle_breakpoint", "Toggle Breakpoint" },
@@ -1668,6 +1672,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Debug Comptime Evaluation of the Build", .command = "debug.comptime_build" },
         .{ .label = "Comptime: Stop at Compile Errors (toggle)", .command = "debug.toggle_compile_error" },
         .{ .label = "Comptime: Stop at @compileLog (toggle)", .command = "debug.toggle_compile_log" },
+        .{ .label = "Comptime: Step into the Standard Library (toggle)", .command = "debug.toggle_comptime_std" },
         .{ .separator = true },
         .{ .label = "Step Over", .command = "debug.step_over" },
         .{ .label = "Step Into", .command = "debug.step_in" },
