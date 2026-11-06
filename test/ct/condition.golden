@@ -1,0 +1,4 @@
+stopped breakpoint
+  comptime loop.zig:10
+  | total = 3, i = 2
+terminated

@@ -15,6 +15,16 @@
 </table>
 <p>All are commands (<code>debug.start</code>, <code>debug.stop</code>, <code>debug.toggle_breakpoint</code>, <code>debug.step_over</code>, <code>debug.step_in</code>, <code>debug.step_out</code>, <code>view.debug</code>) in the <b>Debug</b> menu and can be rebound.</p>
 
+<h2>Run arrows in the gutter</h2>
+<p>Left of the line numbers, <code>.zig</code> files show a green play arrow on <code>pub fn main</code> and on every <code>comptime { ... }</code> block (a block, not a <code>comptime</code> expression). Click the arrow on <code>main</code> to build and debug the program (like F5); click the one on a block to debug that block with the comptime debugger (like putting the cursor in it and pressing Ctrl+F7). The arrows follow your edits a moment after you stop typing.</p>
+
+<h2>Conditional breakpoints</h2>
+<p><b>Shift+F9</b> (Debug &gt; Breakpoint Condition...) asks for a condition for the breakpoint on the cursor's line and creates the breakpoint if there is none; an empty answer makes it unconditional. A conditional breakpoint is drawn with a different mark, listed as <code>file:line   if condition</code> in the Breakpoints list and saved in <code>.zigide/debug.zon</code>. The condition is evaluated each time the line is reached and only a true result stops.</p>
+<ul>
+<li><b>Runtime programs</b> use the debug adapter's own expression language: <code>lldb-dap</code> evaluates the condition in the program's context (<code>a == 3</code>, <code>list.len &gt; 10</code>, anything the debugger can evaluate; with Zig it needs debug information that describes the variables, see the <code>-fllvm</code> note below). An unverified breakpoint (grey ring) usually means the adapter could not parse the condition.</li>
+<li><b>Comptime blocks</b> are evaluated by zigct itself, which understands a small language over the frame's locals: comparisons (<code>== != &lt; &lt;= &gt; &gt;=</code>) of locals (with <code>.field</code> paths into structs, <code>p.inner.x</code>), integers, <code>true</code>/<code>false</code>/<code>null</code> and <code>.enum_literals</code>; combined with <code>and</code> / <code>or</code> (or <code>&amp;&amp;</code> / <code>||</code>), <code>!</code> and parentheses; a lone local is true when it is non-zero, true or non-null. A condition that cannot be evaluated (unknown name, ordering of non-numbers, a syntax slip) <b>stops</b> and prints why in the Debug console, so a broken condition never hides a breakpoint. Arrays, calls and arithmetic are not part of it.</li>
+</ul>
+
 <h2>The Debug panel</h2>
 <p><b>View &gt; Debug</b> (a tab beside Output) has a toolbar (Continue, Step Over, Step In, Step Out, Stop), the state, and: <b>Call Stack</b> (select a frame to see its locals and open its line), <b>Breakpoints</b> (double-click to open), <b>Variables</b> (Locals, Globals, Registers; children load when expanded and stay open across steps) and the <b>Debug Console</b> (the program's output, the adapter's messages and an expression box: type an expression and press Enter). The editor shows a red dot for a breakpoint (hollow = disabled, grey = not verified by the adapter, a different dot = conditional), a yellow arrow and a tinted line at the current line. Breakpoints follow their code when you edit the file above them.</p>
 

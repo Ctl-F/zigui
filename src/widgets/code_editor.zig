@@ -109,9 +109,11 @@ pub const Fold = struct {
 const fold_w: f32 = 14;
 /// Width of the marks column (breakpoints, current-line arrow) at the gutter's left edge.
 const mark_w: f32 = 16;
+/// The run/play column left of the breakpoint column (`MarkKind.run`, clicks call `on_run`).
+const run_w: f32 = 14;
 
 /// What a gutter mark looks like. The host decides what it means.
-pub const MarkKind = enum { breakpoint, breakpoint_disabled, breakpoint_conditional, breakpoint_unverified, arrow };
+pub const MarkKind = enum { breakpoint, breakpoint_disabled, breakpoint_conditional, breakpoint_unverified, arrow, run };
 
 /// A mark in the gutter's marks column (`CodeEditor.setGutterMarks`).
 pub const Mark = struct { line: usize, kind: MarkKind };
@@ -309,6 +311,8 @@ pub const CodeEditor = struct {
         on_change: ?event.Callback = null,
         on_find: ?event.Callback = null,
         on_gutter: ?event.Callback = null,
+        /// A click in the run column (the 0-based line is `gutter_click_line`).
+        on_run: ?event.Callback = null,
         on_key: ?event.Callback = null,
         on_edit: ?event.Callback = null,
         colors: ?EditorColors = null,
@@ -384,6 +388,7 @@ pub const CodeEditor = struct {
             .line_numbers = o.line_numbers,
             .gutter_marks = o.gutter_marks,
             .on_gutter = o.on_gutter,
+            .on_run = o.on_run,
             .auto_indent = o.auto_indent,
             .on_change = o.on_change,
             .on_find = o.on_find,
@@ -483,7 +488,7 @@ pub const CodeEditor = struct {
         const node = self.ui.tree.get(self.node).?;
         const pad = layout_mod.resolveEdges(node.style.padding, null);
         var gutter: f32 = 0;
-        if (self.props.gutter_marks) gutter += mark_w;
+        if (self.props.gutter_marks) gutter += mark_w + run_w;
         if (self.props.folding) gutter += fold_w;
         if (self.props.line_numbers) {
             var digits: usize = 3;
@@ -1055,11 +1060,36 @@ pub const CodeEditor = struct {
         if (!self.props.gutter_marks) return null;
         const m = self.metrics() orelse return null;
         const geo = self.geometry(m);
-        if (local_x < geo.pad.l or local_x >= geo.pad.l + mark_w) return null;
+        if (local_x < geo.pad.l + run_w or local_x >= geo.pad.l + run_w + mark_w) return null;
         const rel_y = local_y - geo.pad.t + self.scroll_y;
         if (rel_y < 0) return null;
         const line = self.lineAtRow(@intFromFloat(rel_y / m.line_h));
         return if (line < self.editor.doc.lineCount()) line else null;
+    }
+
+    /// The line of a point in the run column (left of the marks column), if it is in it.
+    fn runColumnLine(self: *CodeEditor, local_x: f32, local_y: f32) ?usize {
+        if (!self.props.gutter_marks) return null;
+        const m = self.metrics() orelse return null;
+        const geo = self.geometry(m);
+        if (local_x < geo.pad.l or local_x >= geo.pad.l + run_w) return null;
+        const rel_y = local_y - geo.pad.t + self.scroll_y;
+        if (rel_y < 0) return null;
+        const line = self.lineAtRow(@intFromFloat(rel_y / m.line_h));
+        if (line >= self.editor.doc.lineCount()) return null;
+        // Only a line that has a run mark answers.
+        for (self.marks) |ml| for (ml.items) |mk| {
+            if (mk.kind == .run and mk.line == line) return line;
+        };
+        return null;
+    }
+
+    /// The center of display row `row`'s run cell (for hosts that script or test clicks on it).
+    pub fn runCellAt(self: *CodeEditor, row: usize) ?struct { x: f32, y: f32 } {
+        const m = self.metrics() orelse return null;
+        const geo = self.geometry(m);
+        if (!self.props.gutter_marks) return null;
+        return .{ .x = geo.pad.l + run_w / 2, .y = geo.pad.t + (@as(f32, @floatFromInt(row)) + 0.5) * m.line_h - self.scroll_y };
     }
 
     /// The center of display row `row`'s mark cell, relative to the node's top-left (for hosts that script or test clicks on it).
@@ -1067,21 +1097,40 @@ pub const CodeEditor = struct {
         const m = self.metrics() orelse return null;
         const geo = self.geometry(m);
         if (!self.props.gutter_marks) return null;
-        return .{ .x = geo.pad.l + mark_w / 2, .y = geo.pad.t + (@as(f32, @floatFromInt(row)) + 0.5) * m.line_h - self.scroll_y };
+        return .{ .x = geo.pad.l + run_w + mark_w / 2, .y = geo.pad.t + (@as(f32, @floatFromInt(row)) + 0.5) * m.line_h - self.scroll_y };
     }
 
     fn drawMarks(self: *CodeEditor, list: *DrawList, m: Metrics, gutter: Rect, row_y: f32, line: usize) draw_list.Error!void {
         var best: ?MarkKind = null;
+        var has_run = false;
         for (self.marks) |ml| {
             for (ml.items) |mk| {
                 if (mk.line != line) continue;
+                if (mk.kind == .run) {
+                    has_run = true;
+                    continue;
+                }
                 // An arrow shows over a breakpoint on the same line.
                 if (best == null or mk.kind == .arrow) best = mk.kind;
             }
         }
-        const kind = best orelse return;
         const colors = self.palette();
-        const cx = gutter.x + mark_w / 2;
+        if (has_run) {
+            // A green "play" triangle in the run column.
+            const rx = gutter.x + run_w / 2;
+            const ry = row_y + m.line_h / 2;
+            const h: f32 = @min(m.line_h * 0.30, 5);
+            const paint = Paint.solid(colors.mark_run);
+            // Vertical strokes that get shorter to the right: a filled triangle pointing right.
+            const w: f32 = h * 1.5;
+            var k: f32 = 0;
+            while (k <= w) : (k += 1) {
+                const half = h * (1 - k / w);
+                try list.line(.{ .x = rx - w / 2 + k, .y = ry - half }, .{ .x = rx - w / 2 + k, .y = ry + half }, 1.5, paint);
+            }
+        }
+        const kind = best orelse return;
+        const cx = gutter.x + run_w + mark_w / 2;
         const cy = row_y + m.line_h / 2;
         const r: f32 = @min(m.line_h * 0.32, 5);
         switch (kind) {
@@ -1100,6 +1149,7 @@ pub const CodeEditor = struct {
                 try list.fillRoundedRect(.{ .x = cx - r, .y = cy - r, .w = r * 2, .h = r * 2 }, .{ 2, 2, 2, 2 }, paint);
                 try list.fillRect(.{ .x = cx - 1, .y = cy - 1, .w = 2, .h = 2 }, Paint.solid(colors.gutter_background));
             },
+            .run => {},
             .arrow => {
                 const paint = Paint.solid(colors.mark_arrow);
                 try list.line(.{ .x = cx - 5, .y = cy }, .{ .x = cx + 4, .y = cy }, 2, paint);
@@ -1500,6 +1550,12 @@ pub const CodeEditor = struct {
                         }
                     }
                 }
+                if (self.runColumnLine(ev.local_x, ev.local_y)) |rl| {
+                    self.gutter_click_line = rl;
+                    if (self.props.on_run) |cb| cb.invoke(ev);
+                    ev.markHandled();
+                    return;
+                }
                 if (self.markColumnLine(ev.local_x, ev.local_y)) |ml| {
                     self.gutter_click_line = ml;
                     if (self.props.on_gutter) |cb| cb.invoke(ev);
@@ -1804,6 +1860,8 @@ pub const CodeEditor = struct {
         gutter_marks: bool = false,
         /// A click in the marks column (the 0-based line is `CodeEditor.gutter_click_line`).
         on_gutter: ?event.Callback = null,
+        /// A click in the run column, left of the marks (same line field).
+        on_run: ?event.Callback = null,
         /// Fold arrows in the gutter and fold commands (regions come from indentation).
         folding: bool = false,
         /// Called after each user edit (typing, deleting, paste, undo/redo).
@@ -1872,8 +1930,12 @@ fn longEditor(r: *Rig) !*CodeEditor {
 const GutterHolder = struct {
     ed: *CodeEditor,
     line: ?usize = null,
+    run_line: ?usize = null,
     fn on(self: *GutterHolder, _: *event.Event) void {
         self.line = self.ed.gutter_click_line;
+    }
+    fn onRun(self: *GutterHolder, _: *event.Event) void {
+        self.run_line = self.ed.gutter_click_line;
     }
 };
 
@@ -1881,7 +1943,7 @@ test "gutter marks draw per owner, a click in the marks column reports its line,
     const r = try Rig.init();
     defer r.deinit();
     var holder: GutterHolder = .{ .ed = undefined };
-    const ed = try r.ui.add(CodeEditor, r.ui.tree.root, .{ .style = .{ .grow = 1 }, .label = "t", .gutter_marks = true, .on_gutter = .bind(&holder, GutterHolder.on) });
+    const ed = try r.ui.add(CodeEditor, r.ui.tree.root, .{ .style = .{ .grow = 1 }, .label = "t", .gutter_marks = true, .on_gutter = .bind(&holder, GutterHolder.on), .on_run = .bind(&holder, GutterHolder.onRun) });
     holder.ed = ed;
     try ed.loadText(try r.ui.gpa.dupe(u8, "a\nb\nc\nd\n"), true);
     try r.frame();
@@ -1897,6 +1959,22 @@ test "gutter marks draw per owner, a click in the marks column reports its line,
     r.ui.pointerButtonEx(abs.x + cell.x, abs.y + cell.y, 1, false, 1);
     try std.testing.expectEqual(@as(?usize, 2), holder.line);
     try std.testing.expectEqual(@as(usize, 0), ed.core().doc.lineOfOffset(ed.core().primaryHead()));
+    // The run column is left of the marks: a click on a line with a run mark calls `on_run`,
+    // on a line without one it does nothing (and is not a breakpoint click either).
+    try ed.setGutterMarks(3, &.{.{ .line = 3, .kind = .run }});
+    try r.frame();
+    const run_cell = ed.runCellAt(3).?;
+    r.ui.pointerMove(abs.x + run_cell.x, abs.y + run_cell.y);
+    r.ui.pointerButtonEx(abs.x + run_cell.x, abs.y + run_cell.y, 1, true, 1);
+    r.ui.pointerButtonEx(abs.x + run_cell.x, abs.y + run_cell.y, 1, false, 1);
+    try std.testing.expectEqual(@as(?usize, 3), holder.run_line);
+    try std.testing.expectEqual(@as(?usize, 2), holder.line); // still the earlier breakpoint click
+    holder.run_line = null;
+    const other = ed.runCellAt(0).?;
+    r.ui.pointerMove(abs.x + other.x, abs.y + other.y);
+    r.ui.pointerButtonEx(abs.x + other.x, abs.y + other.y, 1, true, 1);
+    r.ui.pointerButtonEx(abs.x + other.x, abs.y + other.y, 1, false, 1);
+    try std.testing.expectEqual(@as(?usize, null), holder.run_line);
     ed.clearGutterMarks(1);
     try std.testing.expectEqual(@as(usize, 0), ed.marks[1].items.len);
     // exec_line is a whole-line decoration like the build output tints.

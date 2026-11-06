@@ -1,0 +1,6 @@
+root loop.zig
+break loop.zig 10 if nope == 1
+run
+continue
+continue
+continue

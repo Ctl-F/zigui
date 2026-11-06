@@ -311,7 +311,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,861 @@
+@@ -0,0 +1,1094 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -491,7 +491,8 @@
 +var branch_total: u64 = 0;
 +
 +/// file (absolute) -> sorted lines
-+var breakpoints: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty;
++const Bp = struct { line: u32, cond: []u8 };
++var breakpoints: std.StringHashMapUnmanaged(std.ArrayList(Bp)) = .empty;
 +
 +var seq: i64 = 1;
 +var terminated_sent = false;
@@ -536,10 +537,12 @@
 +        if (stop_on_entry) reason = "entry";
 +    }
 +    if (reason == null and !dup) {
-+        if (breakpoints.get(f.file)) |lines| {
-+            for (lines.items) |l| if (l == line) {
-+                reason = "breakpoint";
-+                break;
++        if (breakpoints.get(f.file)) |list| {
++            for (list.items) |b| if (b.line == line) {
++                if (b.cond.len == 0 or evalCondition(b.cond)) {
++                    reason = "breakpoint";
++                    break;
++                }
 +            };
 +        }
 +        if (reason == null) switch (step) {
@@ -978,23 +981,251 @@
 +    return v.object.get(key);
 +}
 +
-+fn setBreakpoints(args: std.json.Value) []const u32 {
-+    const path = if (field(args, "source")) |s| str(s, "path") orelse "" else "";
-+    var lines: std.ArrayList(u32) = .empty;
-+    if (field(args, "breakpoints")) |list| if (list == .array) for (list.array.items) |b| {
-+        if (int(b, "line")) |l| if (l > 0) lines.append(gpa, @intCast(l)) catch {};
++fn setBreakpoints(args: std.json.Value, lines_out: *std.ArrayList(u32)) void {
++    const path = if (field(args, "source")) |sv| str(sv, "path") orelse "" else "";
++    var list: std.ArrayList(Bp) = .empty;
++    if (field(args, "breakpoints")) |arr| if (arr == .array) for (arr.array.items) |b| {
++        const l = int(b, "line") orelse continue;
++        if (l <= 0) continue;
++        const cond = gpa.dupe(u8, std.mem.trim(u8, str(b, "condition") orelse "", " \t")) catch continue;
++        list.append(gpa, .{ .line = @intCast(l), .cond = cond }) catch gpa.free(cond);
++        lines_out.append(gpa, @intCast(l)) catch {};
 +    };
-+    if (path.len > 0) {
-+        const key = gpa.dupe(u8, path) catch return &.{};
-+        if (breakpoints.fetchRemove(key)) |old| {
-+            gpa.free(old.key);
-+            var o = old.value;
-+            o.deinit(gpa);
-+        }
-+        breakpoints.put(gpa, key, lines) catch {};
-+        return lines.items;
++    if (path.len == 0) return;
++    const key = gpa.dupe(u8, path) catch return;
++    if (breakpoints.fetchRemove(key)) |old| {
++        gpa.free(old.key);
++        var o = old.value;
++        for (o.items) |x| gpa.free(x.cond);
++        o.deinit(gpa);
 +    }
-+    return &.{};
++    breakpoints.put(gpa, key, list) catch {};
++}
++
++// ---- breakpoint conditions ----
++//
++// A small expression language over the frame's locals: `i == 3`, `p.x > 2 and name != 0`,
++// `!done`, `(a < b) or c`. Operands: locals (with `.field` paths into structs), integers,
++// `true`/`false`/`null` and `.enum_literals`. The compiler cannot evaluate arbitrary Zig here,
++// so anything else is reported and the breakpoint stops (a broken condition must not hide it).
++
++const Operand = struct {
++    kind: enum { int, boolean, text } = .text,
++    i: i128 = 0,
++    b: bool = false,
++    t: []const u8 = "",
++};
++
++const Eval = struct {
++    a: std.mem.Allocator,
++    src: []const u8,
++    pos: usize = 0,
++    err: ?[]const u8 = null,
++
++    fn ws(self: *Eval) void {
++        while (self.pos < self.src.len and (self.src[self.pos] == ' ' or self.src[self.pos] == '\t')) self.pos += 1;
++    }
++
++    fn eat(self: *Eval, tok: []const u8) bool {
++        self.ws();
++        if (!std.mem.startsWith(u8, self.src[self.pos..], tok)) return false;
++        // A word operator must not be the start of a longer name (`order`).
++        if (std.ascii.isAlphabetic(tok[0])) {
++            const after = self.pos + tok.len;
++            if (after < self.src.len and (std.ascii.isAlphanumeric(self.src[after]) or self.src[after] == '_')) return false;
++        }
++        self.pos += tok.len;
++        return true;
++    }
++
++    fn truth(o: Operand) bool {
++        return switch (o.kind) {
++            .boolean => o.b,
++            .int => o.i != 0,
++            .text => !(std.mem.eql(u8, o.t, "null") or o.t.len == 0),
++        };
++    }
++
++    fn orExpr(self: *Eval) bool {
++        var v = self.andExpr();
++        while (self.err == null) {
++            if (self.eat("or") or self.eat("||")) {
++                const r = self.andExpr();
++                v = v or r;
++            } else break;
++        }
++        return v;
++    }
++
++    fn andExpr(self: *Eval) bool {
++        var v = self.notExpr();
++        while (self.err == null) {
++            if (self.eat("and") or self.eat("&&")) {
++                const r = self.notExpr();
++                v = v and r;
++            } else break;
++        }
++        return v;
++    }
++
++    fn notExpr(self: *Eval) bool {
++        self.ws();
++        if (self.pos < self.src.len and self.src[self.pos] == '!' and !(self.pos + 1 < self.src.len and self.src[self.pos + 1] == '=')) {
++            self.pos += 1;
++            return !self.notExpr();
++        }
++        if (self.eat("(")) {
++            const v = self.orExpr();
++            if (!self.eat(")")) self.err = "missing )";
++            // `(a) == b` is not supported; a parenthesised group is a boolean.
++            return v;
++        }
++        return self.cmp();
++    }
++
++    fn cmp(self: *Eval) bool {
++        const lhs = self.operand() orelse return true;
++        const ops = [_][]const u8{ "==", "!=", "<=", ">=", "<", ">" };
++        for (ops) |op| {
++            if (!self.eat(op)) continue;
++            const rhs = self.operand() orelse return true;
++            return self.compare(op, lhs, rhs);
++        }
++        return truth(lhs);
++    }
++
++    fn compare(self: *Eval, op: []const u8, l: Operand, r: Operand) bool {
++        if (l.kind == .int and r.kind == .int) {
++            const o = std.math.order(l.i, r.i);
++            if (std.mem.eql(u8, op, "==")) return o == .eq;
++            if (std.mem.eql(u8, op, "!=")) return o != .eq;
++            if (std.mem.eql(u8, op, "<")) return o == .lt;
++            if (std.mem.eql(u8, op, "<=")) return o != .gt;
++            if (std.mem.eql(u8, op, ">")) return o == .gt;
++            return o != .lt;
++        }
++        const same = if (l.kind == .boolean and r.kind == .boolean) l.b == r.b else if (l.kind == .text and r.kind == .text) std.mem.eql(u8, l.t, r.t) else false;
++        if (std.mem.eql(u8, op, "==")) return same;
++        if (std.mem.eql(u8, op, "!=")) return !same;
++        self.err = "only numbers can be ordered";
++        return true;
++    }
++
++    fn operand(self: *Eval) ?Operand {
++        self.ws();
++        if (self.pos >= self.src.len) {
++            self.err = "the condition ends early";
++            return null;
++        }
++        const c = self.src[self.pos];
++        if (c == '-' or std.ascii.isDigit(c)) {
++            var j = self.pos + 1;
++            while (j < self.src.len and (std.ascii.isAlphanumeric(self.src[j]) or self.src[j] == '_')) j += 1;
++            const n = std.fmt.parseInt(i128, std.mem.trimStart(u8, self.src[self.pos..j], "+"), 0) catch {
++                self.err = "bad number";
++                return null;
++            };
++            self.pos = j;
++            return .{ .kind = .int, .i = n };
++        }
++        if (c == '.') {
++            var j = self.pos + 1;
++            while (j < self.src.len and (std.ascii.isAlphanumeric(self.src[j]) or self.src[j] == '_')) j += 1;
++            const t = self.src[self.pos..j];
++            self.pos = j;
++            return .{ .kind = .text, .t = t };
++        }
++        if (std.ascii.isAlphabetic(c) or c == '_') {
++            var j = self.pos;
++            while (j < self.src.len and (std.ascii.isAlphanumeric(self.src[j]) or self.src[j] == '_')) j += 1;
++            const name = self.src[self.pos..j];
++            self.pos = j;
++            if (std.mem.eql(u8, name, "true")) return .{ .kind = .boolean, .b = true };
++            if (std.mem.eql(u8, name, "false")) return .{ .kind = .boolean, .b = false };
++            if (std.mem.eql(u8, name, "null")) return .{ .kind = .text, .t = "null" };
++            return self.local(name);
++        }
++        self.err = "unexpected character in the condition";
++        return null;
++    }
++
++    /// A local (and `.field` steps after it), as an operand.
++    fn local(self: *Eval, name: []const u8) ?Operand {
++        const frame = frames.items.len -| 1;
++        var found: ?Local = null;
++        var k = locals.items.len;
++        while (k > 0) {
++            k -= 1;
++            if (locals.items[k].frame == frame and std.mem.eql(u8, locals.items[k].name, name)) {
++                found = locals.items[k];
++                break;
++            }
++        }
++        const l = found orelse {
++            self.err = std.fmt.allocPrint(self.a, "no local named '{s}' here", .{name}) catch "unknown name";
++            return null;
++        };
++        var val = localValue(l) orelse {
++            self.err = "the value is not known at comptime";
++            return null;
++        };
++        const sema = l.sema;
++        // `.field` steps into structs.
++        while (self.pos < self.src.len and self.src[self.pos] == '.' and self.pos + 1 < self.src.len and (std.ascii.isAlphabetic(self.src[self.pos + 1]) or self.src[self.pos + 1] == '_')) {
++            var j = self.pos + 1;
++            while (j < self.src.len and (std.ascii.isAlphanumeric(self.src[j]) or self.src[j] == '_')) j += 1;
++            const fname = self.src[self.pos + 1 .. j];
++            val = fieldNamed(sema, val, fname) orelse {
++                self.err = std.fmt.allocPrint(self.a, "no field '{s}'", .{fname}) catch "no such field";
++                return null;
++            };
++            self.pos = j;
++        }
++        const text = fmtValue(sema, val);
++        defer gpa.free(text);
++        const t = self.a.dupe(u8, text) catch return null;
++        if (std.mem.eql(u8, t, "true")) return .{ .kind = .boolean, .b = true };
++        if (std.mem.eql(u8, t, "false")) return .{ .kind = .boolean, .b = false };
++        if (std.fmt.parseInt(i128, t, 10)) |n| return .{ .kind = .int, .i = n } else |_| {}
++        return .{ .kind = .text, .t = t };
++    }
++};
++
++fn fieldNamed(sema: *Sema, val: Value, name: []const u8) ?Value {
++    const pt = sema.pt;
++    const zcu = pt.zcu;
++    const ip = &zcu.intern_pool;
++    switch (ip.indexToKey(val.toIntern())) {
++        .aggregate => |agg| {
++            const t = Type.fromInterned(agg.ty);
++            if (t.zigTypeTag(zcu) != .@"struct") return null;
++            for (0..t.structFieldCount(zcu)) |i| {
++                const nm = t.structFieldName(i, zcu).unwrap() orelse continue;
++                if (std.mem.eql(u8, nm.toSlice(ip), name)) return val.fieldValue(pt, i) catch null;
++            }
++            return null;
++        },
++        else => return null,
++    }
++}
++
++/// True when the breakpoint should stop. A condition that cannot be evaluated stops too, and says why.
++fn evalCondition(cond: []const u8) bool {
++    var arena = std.heap.ArenaAllocator.init(gpa);
++    defer arena.deinit();
++    var e: Eval = .{ .a = arena.allocator(), .src = cond };
++    const v = e.orExpr();
++    if (e.err == null) {
++        e.ws();
++        if (e.pos < cond.len) e.err = "unexpected text after the condition";
++    }
++    if (e.err) |msg| {
++        const line = std.fmt.allocPrint(gpa, "[breakpoint condition '{s}' could not be evaluated: {s}; stopping]\n", .{ cond, msg }) catch return true;
++        defer gpa.free(line);
++        event("output", .{ .category = "console", .output = line });
++        return true;
++    }
++    return v;
 +}
 +
 +const Done = enum { configured, resume_run, disconnect };
@@ -1022,10 +1253,12 @@
 +            respond(rs, cmd, true, null, null);
 +            event("initialized", null);
 +        } else if (eq(cmd, "setBreakpoints")) {
-+            const lines = setBreakpoints(args);
++            var lines: std.ArrayList(u32) = .empty;
++            defer lines.deinit(gpa);
++            setBreakpoints(args, &lines);
 +            var out: std.ArrayList(struct { verified: bool, line: u32 }) = .empty;
 +            defer out.deinit(gpa);
-+            for (lines) |l| out.append(gpa, .{ .verified = true, .line = l }) catch {};
++            for (lines.items) |l| out.append(gpa, .{ .verified = true, .line = l }) catch {};
 +            respond(rs, cmd, true, .{ .breakpoints = out.items }, null);
 +        } else if (eq(cmd, "setExceptionBreakpoints")) {
 +            break_compile_error = false;

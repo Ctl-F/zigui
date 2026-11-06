@@ -152,6 +152,43 @@ pub fn findBlock(gpa: std.mem.Allocator, source: [:0]const u8, offset: usize) !?
     return out;
 }
 
+pub const TargetKind = enum { main, comptime_block };
+
+pub const Target = struct {
+    /// 1-based line of `fn main` / the `comptime` keyword.
+    line: u32,
+    kind: TargetKind,
+};
+
+/// The places worth a run arrow in the gutter: top-level `fn main`, and every `comptime { ... }`
+/// block (a block, not a `comptime` expression).
+pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
+    var ast = try Ast.parse(gpa, source, .{});
+    defer ast.deinit(gpa);
+    var out: std.ArrayListUnmanaged(Target) = .empty;
+    errdefer out.deinit(gpa);
+    if (ast.errors.len > 0) return out.toOwnedSlice(gpa);
+    for (ast.rootDecls()) |d| {
+        if (ast.nodeTag(d) != .fn_decl) continue;
+        var fb: [1]Ast.Node.Index = undefined;
+        const fp = ast.fullFnProto(&fb, ast.nodeData(d).node_and_node[0]) orelse continue;
+        const name_tok = fp.name_token orelse continue;
+        if (!std.mem.eql(u8, ast.tokenSlice(name_tok), "main")) continue;
+        try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(d))), .kind = .main });
+    }
+    var i: u32 = 0;
+    while (i < ast.nodes.len) : (i += 1) {
+        const n: Ast.Node.Index = @enumFromInt(i);
+        if (ast.nodeTag(n) != .@"comptime") continue;
+        switch (ast.nodeTag(ast.nodeData(n).node)) {
+            .block, .block_semicolon, .block_two, .block_two_semicolon => {},
+            else => continue,
+        }
+        try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(n))), .kind = .comptime_block });
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 /// The text of the synthetic root: it imports `rel_path` (relative to the project root, '/')
 /// and references what the block needs.
 pub fn rootSource(gpa: std.mem.Allocator, rel_path: []const u8, fn_path: []const u8) ![]u8 {
@@ -259,4 +296,29 @@ test "methods of types are reached by their path; private and generic functions 
     var g = (try findBlock(testing.allocator, src, std.mem.indexOf(u8, src, "_ = 3").?)).?;
     defer g.deinit();
     try testing.expect(std.mem.indexOf(u8, g.problem, "comptime") != null);
+}
+
+test "run targets: main and comptime blocks, not comptime expressions" {
+    const src =
+        \\const x = comptime 1 + 2;
+        \\comptime {
+        \\    _ = 1;
+        \\}
+        \\pub fn main() void {
+        \\    comptime {
+        \\        _ = 2;
+        \\    }
+        \\    const y = comptime x;
+        \\    _ = y;
+        \\}
+        \\fn other() void {}
+        \\
+    ;
+    const t = try runTargets(testing.allocator, src);
+    defer testing.allocator.free(t);
+    try testing.expectEqual(@as(usize, 3), t.len);
+    try testing.expectEqual(TargetKind.main, t[0].kind);
+    try testing.expectEqual(@as(u32, 5), t[0].line);
+    try testing.expectEqual(@as(u32, 2), t[1].line);
+    try testing.expectEqual(@as(u32, 6), t[2].line);
 }

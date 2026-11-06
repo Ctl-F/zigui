@@ -29,6 +29,7 @@ const default_bindings = [_][2][]const u8{
     .{ "mod+f5", "ide.run" },
     .{ "shift+f5", "debug.stop" },
     .{ "f9", "debug.toggle_breakpoint" },
+    .{ "shift+f9", "debug.breakpoint_condition" },
     .{ "f10", "debug.step_over" },
     .{ "f11", "debug.step_in" },
     .{ "shift+f11", "debug.step_out" },
@@ -136,6 +137,9 @@ const App = struct {
     dbg: *ide.debugger.Debugger = undefined,
     dbgp: *ide.DebugPanel = undefined,
     typesp: *ide.TypesPanel = undefined,
+    /// The breakpoint whose condition the prompt is asking for.
+    cond_file: ?[]u8 = null,
+    cond_line: u32 = 0,
     types_dock_panel: *zigui.dock.Panel = undefined,
     debug_dock_panel: *zigui.dock.Panel = undefined,
     /// Start the debugger when the build that is running succeeds.
@@ -214,6 +218,35 @@ const App = struct {
         const abs = self.docAbs(doc.path) orelse return;
         defer self.gpa.free(abs);
         _ = self.dbg.session.toggleBreakpoint(abs, @intCast(line + 1)) catch {};
+    }
+
+    /// A click on a run arrow: `main` debugs the program, a `comptime` block debugs that block.
+    fn onRun(self: *App, doc: *ide.documents.Doc, line: usize) void {
+        const ed = doc.editor.core();
+        const text = ed.doc.textAlloc(self.gpa, 0, ed.doc.len()) catch return;
+        defer self.gpa.free(text);
+        const src = self.gpa.dupeSentinel(u8, text, 0) catch return;
+        defer self.gpa.free(src);
+        const targets = ide.comptime_scan.runTargets(self.gpa, src) catch return;
+        defer self.gpa.free(targets);
+        for (targets) |t| {
+            if (t.line != line + 1) continue;
+            switch (t.kind) {
+                .main => return self.debugStart(),
+                .comptime_block => {
+                    // Put the caret at the keyword and debug the block around it.
+                    var at = ed.doc.lineStart(line);
+                    while (at < text.len and (text[at] == ' ' or text[at] == '\t')) at += 1;
+                    ed.setCaret(at, false);
+                    return self.debugComptime();
+                },
+            }
+        }
+    }
+
+    fn runThunk(ctx: ?*anyopaque, doc: *ide.documents.Doc, line: usize) void {
+        const self: *App = @ptrCast(@alignCast(ctx.?));
+        self.onRun(doc, line);
     }
 
     /// What changed in the debugger: redraw marks, open the file where the program stopped.
@@ -321,6 +354,34 @@ const App = struct {
         };
     }
 
+    /// Shift+F9: set (or change) the condition of the breakpoint on the cursor's line; an empty
+    /// answer makes it unconditional. Creates the breakpoint when there is none.
+    fn breakpointCondition(self: *App) void {
+        const d = self.docs.active() orelse return self.setStatus("open a file and put the cursor on the line", .{});
+        const ed = d.editor.core();
+        const line: u32 = @intCast(ed.doc.lineOfOffset(ed.primaryHead()) + 1);
+        const abs = self.docAbs(d.path) orelse return;
+        if (self.cond_file) |f| self.gpa.free(f);
+        self.cond_file = abs;
+        self.cond_line = line;
+        const s = self.dbg.session;
+        const current: []const u8 = if (s.findBreakpoint(abs, line)) |i| s.breakpoints.items[i].condition else "";
+        var buf: [300]u8 = undefined;
+        self.prompt.ask(
+            std.fmt.bufPrint(&buf, "Stop at {s}:{d} only if (empty: always; e.g. i == 3  or  p.x > 2 and name != 0):", .{ std.fs.path.basename(d.path), line }) catch "Breakpoint condition:",
+            current,
+            .bind(self, onConditionAnswer),
+        );
+    }
+
+    fn onConditionAnswer(self: *App, text: []const u8) void {
+        const file = self.cond_file orelse return;
+        const s = self.dbg.session;
+        const enabled = if (s.findBreakpoint(file, self.cond_line)) |i| s.breakpoints.items[i].enabled else true;
+        s.setBreakpoint(file, self.cond_line, enabled, std.mem.trim(u8, text, " \t")) catch |err| return self.setStatus("could not set the condition: {s}", .{@errorName(err)});
+        self.setStatus("breakpoint at line {d}: {s}", .{ self.cond_line, if (std.mem.trim(u8, text, " \t").len > 0) "conditional" else "always stops" });
+    }
+
     fn debugCommand(self: *App, name: []const u8) void {
         const eq = std.mem.eql;
         const s = self.dbg.session;
@@ -328,6 +389,8 @@ const App = struct {
             self.debugStart();
         } else if (eq(u8, name, "debug.comptime_here")) {
             self.debugComptime();
+        } else if (eq(u8, name, "debug.breakpoint_condition")) {
+            self.breakpointCondition();
         } else if (eq(u8, name, "debug.toggle_compile_log")) {
             s.break_compile_log = !s.break_compile_log;
             s.sendExceptionFilters();
@@ -1083,6 +1146,7 @@ pub fn main(init: std.process.Init) !void {
 
     const scripted = init.environ_map.get("ZIGUI_SCREENSHOT") != null;
     var app: App = .{ .dry_restart = scripted, .session_enabled = !scripted or init.environ_map.get("ZIGUI_SESSION") != null, .gpa = gpa, .io = io, .ui = &ui, .project = &project, .dock = undefined };
+    defer if (app.cond_file) |f| gpa.free(f);
     app.nav = ide.nav_history.History.init(gpa);
     defer app.nav.deinit();
     defer if (app.rename_scan) |*sc| sc.deinit();
@@ -1300,6 +1364,7 @@ pub fn main(init: std.process.Init) !void {
     dock.activatePanel(output_panel);
     app.dbg.on_change = ide.dap_session.ChangeHook.bind(&app, App.debugChanged);
     app.docs.on_gutter = .{ .ctx = &app, .call = App.gutterThunk };
+    app.docs.on_run = .{ .ctx = &app, .call = App.runThunk };
     app.debug_ready = true;
     app.debugChanged();
     dock.activatePanel(output_panel);
@@ -1375,6 +1440,7 @@ pub fn main(init: std.process.Init) !void {
         .{ "debug.toggle_compile_error", "Comptime: Stop at Compile Errors (toggle)" },
         .{ "zig.build_zigct", "Build Comptime Debugger (zigct)" },
         .{ "debug.toggle_breakpoint", "Toggle Breakpoint" },
+        .{ "debug.breakpoint_condition", "Breakpoint Condition..." },
         .{ "debug.step_over", "Step Over" },
         .{ "debug.step_in", "Step Into" },
         .{ "debug.step_out", "Step Out" },
@@ -1471,6 +1537,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Step Out", .command = "debug.step_out" },
         .{ .separator = true },
         .{ .label = "Toggle Breakpoint", .command = "debug.toggle_breakpoint" },
+        .{ .label = "Breakpoint Condition...", .command = "debug.breakpoint_condition" },
         .{ .label = "Remove All Breakpoints", .command = "debug.remove_breakpoints" },
         .{ .label = "Debug Panel", .command = "view.debug" },
         .{ .label = "Types Panel", .command = "view.types" },

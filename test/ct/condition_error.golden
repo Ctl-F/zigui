@@ -1,0 +1,13 @@
+  output: [breakpoint condition 'nope == 1' could not be evaluated: no local named 'nope' here; stopping]
+stopped breakpoint
+  comptime loop.zig:10
+  | total = 0, i = 0
+  output: [breakpoint condition 'nope == 1' could not be evaluated: no local named 'nope' here; stopping]
+stopped breakpoint
+  comptime loop.zig:10
+  | total = 1, i = 1
+  output: [breakpoint condition 'nope == 1' could not be evaluated: no local named 'nope' here; stopping]
+stopped breakpoint
+  comptime loop.zig:10
+  | total = 3, i = 2
+terminated

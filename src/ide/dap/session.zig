@@ -613,7 +613,7 @@ pub const Session = struct {
 
     // ---- breakpoints ----
 
-    fn findBreakpoint(self: *const Session, file: []const u8, line: u32) ?usize {
+    pub fn findBreakpoint(self: *const Session, file: []const u8, line: u32) ?usize {
         for (self.breakpoints.items, 0..) |b, i| {
             if (b.line == line and std.mem.eql(u8, b.file, file)) return i;
         }

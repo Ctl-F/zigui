@@ -499,6 +499,8 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   module holding the block (wrappers are written in module folders and removed afterwards).
   Blocks inside `test` declarations: launch `testMode` makes zigct run `zig test --test-no-exec`
   (the root wrapper imports the file so its tests are analyzed; only for the artifact's own module).
+  Gutter run arrows (`MarkKind.run`, run column + `on_run`, targets from `comptime_scan.runTargets`) and
+  conditional breakpoints (Shift+F9 prompt; zigct evaluates `x == 3 and p.y > 1` over the frame's locals itself).
   CT-3: the hook keeps a handle table per stop so `variables` expands struct, array, slice,
   optional, union, pointer and `type` values lazily (readers only touch keys they have
   checked: Value accessors assert); `@compileLog` and errors become output events and

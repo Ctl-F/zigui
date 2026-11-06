@@ -17,6 +17,7 @@
 //! IDE-level code: it builds on `Dock`, `CodeEditor`, `FindBar` and `Project`.
 
 const std = @import("std");
+const comptime_scan = @import("comptime_scan.zig");
 const Handle = @import("../core/handle.zig").Handle;
 const Ui = @import("../core/ui.zig").Ui;
 const event = @import("../core/event.zig");
@@ -49,6 +50,10 @@ pub const Doc = struct {
     /// A close was refused because of unsaved changes.
     warned: bool = false,
     closing: bool = false,
+    /// The document version the run marks were made for (and when the text last changed).
+    run_version: u64 = std.math.maxInt(u64),
+    run_changed_ms: u64 = 0,
+    run_seen_version: u64 = 0,
 
     pub fn isDirty(self: *const Doc) bool {
         return self.editor.editor.isModified();
@@ -70,6 +75,9 @@ pub const SavedHook = struct {
 };
 
 /// Called when the gutter's marks column of `doc` is clicked: the 0-based line.
+/// The gutter-mark owner slot of the run arrows (1 and 2 are the debugger's).
+const run_owner: u8 = 3;
+
 pub const GutterHook = struct {
     ctx: ?*anyopaque = null,
     call: *const fn (ctx: ?*anyopaque, doc: *Doc, line: usize) void,
@@ -93,6 +101,10 @@ pub const Documents = struct {
     on_saved: ?SavedHook = null,
     /// A click on the marks column of an editor (breakpoints).
     on_gutter: ?GutterHook = null,
+    /// A click on a run arrow of `doc` (0-based line); see `run_marks`.
+    on_run: ?GutterHook = null,
+    /// Show green run arrows on `main` and `comptime` blocks of .zig files.
+    run_marks: bool = true,
     /// Suggestions for every editor opened from now on (see `enableCompletion`).
     completion: ?*Completion = null,
     zig: ?*ZigCompleter = null,
@@ -229,6 +241,47 @@ pub const Documents = struct {
         }
     }
 
+    fn onRun(self: *Documents, ev: *@import("../core/event.zig").Event) void {
+        const h = self.on_run orelse return;
+        for (self.docs.items) |d| {
+            if (d.editor.node.eql(ev.current)) return h.call(h.ctx, d, d.editor.gutter_click_line);
+        }
+    }
+
+    /// The run arrows of `d`: what is on its lines now (after the text stood still a moment).
+    fn updateRunMarks(self: *Documents, d: *Doc) void {
+        const ed = d.editor;
+        if (!self.run_marks or !std.mem.endsWith(u8, d.path, ".zig")) {
+            if (d.run_version != std.math.maxInt(u64)) {
+                ed.clearGutterMarks(run_owner);
+                d.run_version = std.math.maxInt(u64);
+            }
+            return;
+        }
+        const version = ed.core().doc.version;
+        if (version != d.run_seen_version) {
+            d.run_seen_version = version;
+            d.run_changed_ms = self.ui.now_ms;
+        }
+        if (version == d.run_version) return;
+        // Typing: parse when the text has been still for a moment (the first time at once).
+        if (d.run_version != std.math.maxInt(u64) and self.ui.now_ms -% d.run_changed_ms < 400) return;
+        d.run_version = version;
+        const doc = &ed.core().doc;
+        const len = doc.len();
+        if (len > 600 * 1024) return ed.clearGutterMarks(run_owner);
+        const text = doc.textAlloc(self.gpa, 0, len) catch return;
+        defer self.gpa.free(text);
+        const src = self.gpa.dupeSentinel(u8, text, 0) catch return;
+        defer self.gpa.free(src);
+        const targets = comptime_scan.runTargets(self.gpa, src) catch return;
+        defer self.gpa.free(targets);
+        var marks: std.ArrayListUnmanaged(@import("../widgets/code_editor.zig").Mark) = .empty;
+        defer marks.deinit(self.gpa);
+        for (targets) |t| marks.append(self.gpa, .{ .line = t.line - 1, .kind = .run }) catch return;
+        ed.setGutterMarks(run_owner, marks.items) catch {};
+    }
+
     pub fn find(self: *const Documents, path: []const u8) ?*Doc {
         for (self.docs.items) |d| {
             if (std.mem.eql(u8, d.path, path)) return d;
@@ -289,6 +342,7 @@ pub const Documents = struct {
             .read_only = read_only,
             .gutter_marks = true,
             .on_gutter = .bind(self, onGutter),
+            .on_run = .bind(self, onRun),
         });
         find_bar.attach(ed);
         if (self.hover) |h| try h.attach(ed);
@@ -417,6 +471,7 @@ pub const Documents = struct {
                 self.gpa.destroy(d);
                 continue;
             }
+            self.updateRunMarks(d);
             const dirty = d.isDirty();
             if (dirty != d.shown_dirty) {
                 d.shown_dirty = dirty;

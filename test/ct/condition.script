@@ -1,0 +1,4 @@
+root loop.zig
+break loop.zig 10 if i == 2
+run
+continue

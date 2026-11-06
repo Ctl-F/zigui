@@ -212,7 +212,7 @@ pub const Driver = struct {
 ///     root FILE            the file given to the compiler (relative to `dir`)
 ///     entry                stop at the first statement
 ///     target FILE A B      only the block spanning lines A..B of FILE
-///     break FILE LINE      a breakpoint
+///     break FILE LINE [if COND]   a breakpoint, optionally conditional (`i == 3`)
 ///     errors               stop when a compile error is raised
 ///     logs                 stop at every @compileLog
 ///     test                 analyze like `zig test` (for blocks inside `test` declarations)
@@ -236,7 +236,7 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
     var logs = false;
     var test_mode = false;
     var opts: TranscriptOptions = .{};
-    var breaks: std.ArrayListUnmanaged(struct { file: []const u8, line: u32 }) = .empty;
+    var breaks: std.ArrayListUnmanaged(struct { file: []const u8, line: u32, cond: []const u8 }) = .empty;
     defer breaks.deinit(gpa);
 
     var lines = std.mem.splitScalar(u8, script, '\n');
@@ -269,7 +269,13 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             target = .{ .file = f, .a = try std.fmt.parseInt(u32, it.next().?, 10), .b = try std.fmt.parseInt(u32, it.next().?, 10) };
         } else if (std.mem.eql(u8, verb, "break")) {
             const f = it.next().?;
-            try breaks.append(gpa, .{ .file = f, .line = try std.fmt.parseInt(u32, it.next().?, 10) });
+            const bl = try std.fmt.parseInt(u32, it.next().?, 10);
+            // `break FILE LINE if COND`
+            var cond: []const u8 = "";
+            if (it.next()) |kw| {
+                if (std.mem.eql(u8, kw, "if")) cond = it.rest();
+            }
+            try breaks.append(gpa, .{ .file = f, .line = bl, .cond = cond });
         } else if (std.mem.eql(u8, verb, "run")) {
             _ = try d.call("initialize", .{ .adapterID = "zigui-test" });
             const root_abs = try std.fs.path.join(gpa, &.{ dir, root });
@@ -288,7 +294,7 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             for (breaks.items) |b| {
                 const bf = try std.fs.path.join(gpa, &.{ dir, b.file });
                 defer gpa.free(bf);
-                _ = try d.call("setBreakpoints", .{ .source = .{ .path = bf }, .breakpoints = [_]struct { line: u32 }{.{ .line = b.line }} });
+                _ = try d.call("setBreakpoints", .{ .source = .{ .path = bf }, .breakpoints = [_]struct { line: u32, condition: []const u8 }{.{ .line = b.line, .condition = b.cond }} });
             }
             _ = try d.call("setExceptionBreakpoints", .{ .filters = if (errors and logs) &[_][]const u8{ "compile_error", "compile_log" } else if (errors) &[_][]const u8{"compile_error"} else if (logs) &[_][]const u8{"compile_log"} else &[_][]const u8{} });
             d.stopped = false;
@@ -482,6 +488,12 @@ test "zigct: a comptime block inside a test declaration, evaluated like zig test
 
 test "zigct: a loop whose body is on one line stops once per statement and iteration, not once in all" {
     try golden("oneline");
+}
+
+test "zigct: conditional breakpoints (comparisons of locals and fields, and/or/not)" {
+    try golden("condition");
+    try golden("condition_fields");
+    try golden("condition_error");
 }
 
 test "zigct: stop at a compile error before the stack unwinds" {

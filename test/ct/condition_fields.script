@@ -1,0 +1,4 @@
+root expand.zig
+break expand.zig 13 if o.inner.a == 9 and !(some == 8)
+run
+continue
