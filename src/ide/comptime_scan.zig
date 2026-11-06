@@ -28,6 +28,10 @@ pub const Block = struct {
     problem: []const u8,
     /// The block is inside a `test` declaration: the compiler must analyze like `zig test`.
     in_test: bool = false,
+    /// Not a `comptime` block but a container-level constant or variable whose initializer the
+    /// compiler evaluates at comptime anyway (`const table = blk: { ... };`): how the file's scope
+    /// names it (`table`, `Config.defaults`). The caller makes the compiler reference it.
+    decl_ref: []const u8 = "",
 
     pub fn deinit(self: *Block) void {
         self.arena.deinit();
@@ -65,7 +69,7 @@ pub fn findBlock(gpa: std.mem.Allocator, source: [:0]const u8, offset: usize) !?
             best_len = s[1] - s[0];
         }
     }
-    const node = best orelse return null;
+    const node = best orelse return findDeclInit(gpa, &ast, source, offset);
     const bs = span(&ast, node);
 
     var out: Block = .{ .arena = .init(gpa), .start_line = lineOf(source, bs[0]), .end_line = lineOf(source, bs[1] -| 1), .fn_path = "", .problem = "" };
@@ -174,6 +178,88 @@ pub const Target = struct {
     line: u32,
     kind: TargetKind,
 };
+
+/// The declarations written directly in a container (the file's root, a struct, an enum...).
+fn containerMembers(gpa: std.mem.Allocator, ast: *const Ast) ![]Ast.Node.Index {
+    var out: std.ArrayListUnmanaged(Ast.Node.Index) = .empty;
+    errdefer out.deinit(gpa);
+    for (ast.rootDecls()) |d| try out.append(gpa, d);
+    var i: u32 = 1; // node 0 is the root: its members were added above
+    while (i < ast.nodes.len) : (i += 1) {
+        const n: Ast.Node.Index = @enumFromInt(i);
+        var buf: [2]Ast.Node.Index = undefined;
+        const cd = ast.fullContainerDecl(&buf, n) orelse continue;
+        for (cd.ast.members) |m| try out.append(gpa, m);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+fn isVarDeclTag(tag: Ast.Node.Tag) bool {
+    return switch (tag) {
+        .simple_var_decl, .global_var_decl, .aligned_var_decl, .local_var_decl => true,
+        else => false,
+    };
+}
+
+/// The name a container-level declaration has in its file's scope: enclosing container
+/// declarations (`const S = struct { ... }`), then its own name.
+fn declPath(gpa: std.mem.Allocator, a: std.mem.Allocator, ast: *const Ast, sp: [2]usize, own_name: []const u8) ![]const u8 {
+    const Item = struct { len: usize, name: []const u8 };
+    var items: std.ArrayListUnmanaged(Item) = .empty;
+    defer items.deinit(gpa);
+    var i: u32 = 0;
+    while (i < ast.nodes.len) : (i += 1) {
+        const n: Ast.Node.Index = @enumFromInt(i);
+        if (!isVarDeclTag(ast.nodeTag(n))) continue;
+        const nsp = span(ast, n);
+        if (nsp[0] > sp[0] or nsp[1] < sp[1] or (nsp[0] == sp[0] and nsp[1] == sp[1])) continue;
+        const vd = ast.fullVarDecl(n) orelse continue;
+        const init_node = vd.ast.init_node.unwrap() orelse continue;
+        var buf: [2]Ast.Node.Index = undefined;
+        if (ast.fullContainerDecl(&buf, init_node) == null) continue;
+        try items.append(gpa, .{ .len = nsp[1] - nsp[0], .name = ast.tokenSlice(vd.ast.mut_token + 1) });
+    }
+    std.mem.sort(Item, items.items, {}, struct {
+        fn less(_: void, x: Item, y: Item) bool {
+            return x.len > y.len;
+        }
+    }.less);
+    var path: std.ArrayListUnmanaged(u8) = .empty;
+    for (items.items) |it| {
+        try path.appendSlice(a, it.name);
+        try path.append(a, '.');
+    }
+    try path.appendSlice(a, own_name);
+    return path.items;
+}
+
+/// No `comptime` keyword around the caret: is it in a container-level constant/variable whose
+/// initializer the compiler evaluates at comptime anyway?
+fn findDeclInit(gpa: std.mem.Allocator, ast: *const Ast, source: [:0]const u8, offset: usize) !?Block {
+    const members = try containerMembers(gpa, ast);
+    defer gpa.free(members);
+    var best: ?Ast.Node.Index = null;
+    var best_len: usize = std.math.maxInt(usize);
+    for (members) |n| {
+        if (!isVarDeclTag(ast.nodeTag(n))) continue;
+        const vd = ast.fullVarDecl(n) orelse continue;
+        if (vd.ast.init_node == .none) continue;
+        const sp = span(ast, n);
+        if (offset < sp[0] or offset > sp[1]) continue;
+        if (sp[1] - sp[0] < best_len) {
+            best = n;
+            best_len = sp[1] - sp[0];
+        }
+    }
+    const node = best orelse return null;
+    const vd = ast.fullVarDecl(node).?;
+    const sp = span(ast, node);
+    var out: Block = .{ .arena = .init(gpa), .start_line = lineOf(source, sp[0]), .end_line = lineOf(source, sp[1] -| 1), .fn_path = "", .problem = "" };
+    errdefer out.arena.deinit();
+    const a = out.arena.allocator();
+    out.decl_ref = try declPath(gpa, a, ast, sp, ast.tokenSlice(vd.ast.mut_token + 1));
+    return out;
+}
 
 pub const Param = struct {
     name: []const u8,
@@ -311,6 +397,20 @@ pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
         const name_tok = fp.name_token orelse continue;
         if (!std.mem.eql(u8, ast.tokenSlice(name_tok), "main")) continue;
         try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(d))), .kind = .main });
+    }
+    // `const table = blk: { ... };` at container level: evaluated at comptime without a keyword.
+    {
+        const members = try containerMembers(gpa, &ast);
+        defer gpa.free(members);
+        for (members) |m| {
+            if (!isVarDeclTag(ast.nodeTag(m))) continue;
+            const vd = ast.fullVarDecl(m) orelse continue;
+            const init_node = vd.ast.init_node.unwrap() orelse continue;
+            const ft = ast.firstToken(init_node);
+            if (ast.tokenTag(ft) == .identifier and ft + 1 < ast.tokens.len and ast.tokenTag(ft + 1) == .colon) {
+                try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(m))), .kind = .comptime_block });
+            }
+        }
     }
     var i: u32 = 0;
     while (i < ast.nodes.len) : (i += 1) {
@@ -500,4 +600,50 @@ test "findFunction: path, parameters, signature and lines; comptime functions ge
     try testing.expectEqual(@as(usize, 1), t.len);
     try testing.expectEqual(TargetKind.comptime_fn, t[0].kind);
     try testing.expectEqual(@as(u32, 2), t[0].line);
+}
+
+test "a container-level constant with a labeled-block initializer is a comptime context with an arrow" {
+    const src =
+        \\const n = 100;
+        \\
+        \\const seq = blk: {
+        \\    var total: u32 = 0;
+        \\    for (0..n) |i| total += @intCast(i);
+        \\    break :blk total;
+        \\};
+        \\
+        \\const Config = struct {
+        \\    const table = blk: {
+        \\        break :blk 1;
+        \\    };
+        \\};
+        \\pub fn main() void {
+        \\    const local = blk: {
+        \\        break :blk 2;
+        \\    };
+        \\    _ = local;
+        \\}
+        \\
+    ;
+    var b = (try findBlock(testing.allocator, src, std.mem.indexOf(u8, src, "total += ").?)).?;
+    defer b.deinit();
+    try testing.expectEqualStrings("seq", b.decl_ref);
+    try testing.expectEqual(@as(u32, 3), b.start_line);
+    try testing.expectEqual(@as(u32, 7), b.end_line);
+    var c = (try findBlock(testing.allocator, src, std.mem.indexOf(u8, src, "break :blk 1").?)).?;
+    defer c.deinit();
+    try testing.expectEqualStrings("Config.table", c.decl_ref);
+    // A plain `const n = 100;` also counts (its initializer is evaluated at comptime too), a local does not.
+    var d = (try findBlock(testing.allocator, src, 8)).?;
+    defer d.deinit();
+    try testing.expectEqualStrings("n", d.decl_ref);
+    try testing.expect((try findBlock(testing.allocator, src, std.mem.indexOf(u8, src, "break :blk 2").?)) == null);
+    // Arrows: the two container-level labeled blocks, not the local one.
+    const t = try runTargets(testing.allocator, src);
+    defer testing.allocator.free(t);
+    var blocks: usize = 0;
+    for (t) |x| if (x.kind == .comptime_block) {
+        blocks += 1;
+    };
+    try testing.expectEqual(@as(usize, 2), blocks);
 }

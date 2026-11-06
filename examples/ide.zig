@@ -357,13 +357,17 @@ const App = struct {
         const src = self.docSource(d) orelse return;
         defer self.gpa.free(src);
         var b = (ide.comptime_scan.findBlock(self.gpa, src, ed.primaryHead()) catch null) orelse
-            return self.refuseComptime("the cursor is not inside a comptime block (or the file has syntax errors); to run a function with arguments use Ctrl+Shift+F7");
+            return self.refuseComptime("the cursor is not inside a comptime block or a container-level constant (or the file has syntax errors); to run a function with arguments use Ctrl+Shift+F7");
         defer b.deinit();
         if (b.problem.len > 0) return self.refuseComptime(b.problem);
         const abs = self.docAbs(d.path) orelse return;
         defer self.gpa.free(abs);
-        self.setStatus("debugging the comptime block at line {d}", .{b.start_line});
-        self.dbg.startComptime(.{ .file = abs, .start_line = b.start_line, .end_line = b.end_line, .fn_path = b.fn_path, .test_mode = b.in_test, .zig_lib_dir = self.zig_lib_dir }) catch |err| {
+        // A container-level constant is evaluated when something refers to it: refer to it.
+        var inject: ?[]u8 = null;
+        defer if (inject) |t| self.gpa.free(t);
+        if (b.decl_ref.len > 0) inject = std.fmt.allocPrint(self.gpa, "\ncomptime {{\n    _ = {s};\n}}\n", .{b.decl_ref}) catch null;
+        self.setStatus("debugging the comptime {s} at line {d}", .{ if (b.decl_ref.len > 0) "evaluation of the declaration" else "block", b.start_line });
+        self.dbg.startComptime(.{ .file = abs, .start_line = b.start_line, .end_line = b.end_line, .fn_path = b.fn_path, .inject_text = inject orelse "", .test_mode = b.in_test, .zig_lib_dir = self.zig_lib_dir }) catch |err| {
             self.setStatus("could not start comptime debugging: {s}", .{@errorName(err)});
         };
     }

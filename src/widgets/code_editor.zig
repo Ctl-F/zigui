@@ -1268,11 +1268,16 @@ pub const CodeEditor = struct {
             }
             var kept: usize = 0;
             var longest: usize = 0;
-            for (list.items) |d| {
-                if (d.end <= d.start) continue;
-                list.items[kept] = d;
+            for (list.items) |*d| {
+                // A tracker (a host's marker on a line, such as a breakpoint's) is never dropped:
+                // when the character it covered is deleted it moves onto the character now at that
+                // place, so the line it stands for keeps being followed through any edits.
+                if (d.kind == .tracker) {
+                    if (d.end <= d.start) d.end = @min(d.start + 1, self.editor.doc.len());
+                } else if (d.end <= d.start) continue;
+                list.items[kept] = d.*;
                 kept += 1;
-                longest = @max(longest, d.end - d.start);
+                longest = @max(longest, d.end -| d.start);
             }
             list.shrinkRetainingCapacity(kept);
             self.deco_max_len[owner] = longest;

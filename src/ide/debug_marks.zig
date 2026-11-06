@@ -201,3 +201,62 @@ test "breakpoints show as marks with their state, the stop shows an arrow and a 
     try testing.expectEqual(@as(u32, 5), s.breakpoints.items[1].line);
     try testing.expect(!drift(testing.allocator, docs, &p, s)); // nothing more to move
 }
+
+test "a breakpoint keeps following its line through rapid edits, including deleting the first characters of the line" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    try p.writeFile("src/main.zig", "fn a() void {}\n\n    var string = 1;\n    return;\n");
+    const r = try Rig.init();
+    defer r.deinit();
+    const dock = try Dock.create(&r.ui, r.ui.tree.root, .{ .style = .{ .grow = 1 } });
+    const welcome = try dock.addPanel("Welcome");
+    try dock.dockTab(welcome, null);
+    const docs = try documents.Documents.create(&r.ui, dock, &p, testing.io, .{ .anchor = welcome });
+    defer docs.destroy();
+    const doc = try docs.open("src/main.zig", 1, 1);
+    try r.frame();
+    const s = try session_mod.Session.create(testing.allocator, .{ .call = noSend });
+    defer s.destroy();
+    const abs = try p.absPath(testing.allocator, "src/main.zig");
+    defer testing.allocator.free(abs);
+    try s.setBreakpoint(abs, 3, true, ""); // `    var string = 1;`
+    sync(testing.allocator, docs, &p, s);
+    r.ui.setFocus(doc.editor.node);
+    const ed = doc.editor.core();
+
+    // Delete the indentation of the breakpoint's line (its first characters), then edit above it
+    // in bursts, several edits per frame, with no drift call in between.
+    ed.setCaret(ed.doc.lineStart(2) + 4, false);
+    for (0..4) |_| r.ui.key(.backspace, .{}, true, false);
+    try r.frame();
+    _ = drift(testing.allocator, docs, &p, s);
+    ed.setCaret(0, false);
+    for (0..5) |_| r.ui.key(.enter, .{}, true, false);
+    for (0..3) |_| r.ui.key(.backspace, .{}, true, false);
+    for (0..4) |_| r.ui.key(.enter, .{}, true, false);
+    try r.frame();
+    _ = drift(testing.allocator, docs, &p, s);
+    // The breakpoint is on the line that holds `var string` (the 0-based line of the text).
+    var want: u32 = 0;
+    var line: usize = 0;
+    while (line < ed.doc.lineCount()) : (line += 1) {
+        const t = try ed.doc.lineText(line);
+        if (std.mem.indexOf(u8, t, "var string") != null) want = @intCast(line + 1);
+    }
+    try testing.expect(want > 0);
+    try testing.expectEqual(@as(usize, 1), s.breakpoints.items.len);
+    try testing.expectEqual(want, s.breakpoints.items[0].line);
+    // Join lines again and split them: still on the text it was on.
+    ed.setCaret(0, false);
+    for (0..3) |_| r.ui.key(.delete, .{}, true, false);
+    try r.frame();
+    _ = drift(testing.allocator, docs, &p, s);
+    line = 0;
+    while (line < ed.doc.lineCount()) : (line += 1) {
+        const t = try ed.doc.lineText(line);
+        if (std.mem.indexOf(u8, t, "var string") != null) want = @intCast(line + 1);
+    }
+    try testing.expectEqual(want, s.breakpoints.items[0].line);
+}

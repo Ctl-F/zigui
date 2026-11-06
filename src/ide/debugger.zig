@@ -1163,3 +1163,58 @@ test "whole-build comptime debugging: a breakpoint in a dependency stops when th
     // No wrapper files were written for a whole-build run.
     try testing.expect(!p.exists("src/.zigct-root.zig"));
 }
+
+test "comptime session for a container-level constant with a labeled-block initializer (no comptime keyword)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    try p.writeFile("src/fib.zig",
+        \\const count = 5;
+        \\
+        \\const sequence = blk: {
+        \\    var results: []const u32 = &.{ 1, 1 };
+        \\    for (0..count) |_| {
+        \\        const n = results.len;
+        \\        results = results ++ &[_]u32{results[n - 1] + results[n - 2]};
+        \\    }
+        \\    break :blk results;
+        \\};
+        \\
+    );
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    const d = try Debugger.create(testing.allocator, testing.io, &p, &env, .{});
+    defer d.destroy();
+    const ct = zigct.find(testing.allocator, testing.io, &env) orelse {
+        std.debug.print("zigct is not built: skipping (tools/zigct/build.sh)\n", .{});
+        return error.SkipZigTest;
+    };
+    testing.allocator.free(ct);
+    const lib = zigLibDir(testing.allocator, testing.io) orelse return error.SkipZigTest;
+    defer testing.allocator.free(lib);
+    const abs = try p.absPath(testing.allocator, "src/fib.zig");
+    defer testing.allocator.free(abs);
+    const src = try p.readFile(testing.allocator, "src/fib.zig", 1 << 16);
+    defer testing.allocator.free(src);
+    const srcz = try testing.allocator.dupeSentinel(u8, src, 0);
+    defer testing.allocator.free(srcz);
+    // The scanner finds the declaration from a caret inside the loop.
+    var b = (try comptime_scan.findBlock(testing.allocator, srcz, std.mem.indexOf(u8, src, "results.len").?)).?;
+    defer b.deinit();
+    try testing.expectEqualStrings("sequence", b.decl_ref);
+    const inject = try std.fmt.allocPrint(testing.allocator, "\ncomptime {{\n    _ = {s};\n}}\n", .{b.decl_ref});
+    defer testing.allocator.free(inject);
+    try d.startComptime(.{ .file = abs, .start_line = b.start_line, .end_line = b.end_line, .inject_text = inject, .zig_lib_dir = lib, .read_build = false });
+    try pumpUntil(d, 30000, isStopped);
+    const s = d.session;
+    if (s.state != .stopped) {
+        for (s.console.items) |l| std.debug.print("console: {s}\n", .{l});
+        return error.TestUnexpectedResult;
+    }
+    try testing.expectEqualStrings("sequence", s.frames[0].name);
+    try testing.expectEqual(@as(u32, 4), s.frames[0].line);
+    s.continueRun();
+    try pumpUntil(d, 30000, isTerminated);
+}
