@@ -43,6 +43,9 @@ pub const Settings = struct {
     build_watch_incremental: bool = true,
     /// The debug adapter program ("" = look for lldb-dap, then GDB's DAP mode). See debugger docs.
     debug_adapter_path: []const u8 = "",
+    /// How zig builds the comptime debugger (zigct): "Debug" (about 3 minutes, slower to run),
+    /// "ReleaseSafe" (about 17 minutes) or "ReleaseFast". Asked again each time you build it.
+    zigct_optimize: []const u8 = "Debug",
     /// Index the packages and C headers `build.zig` brings in, so Ctrl+, finds their names
     /// (headers are translated with `zig translate-c` and cached; see build_modules.zig).
     index_dependencies: bool = true,
@@ -99,6 +102,11 @@ pub const Settings = struct {
         } else if (eq(u8, name, "build_watch")) {
             if (v != .bool) return false;
             self.build_watch = v.bool;
+        } else if (eq(u8, name, "zigct_optimize")) {
+            if (v != .string) return false;
+            const ok = eq(u8, v.string, "Debug") or eq(u8, v.string, "ReleaseSafe") or eq(u8, v.string, "ReleaseFast");
+            if (!ok) return false;
+            self.zigct_optimize = arena.dupe(u8, v.string) catch return false;
         } else if (eq(u8, name, "debug_adapter_path")) {
             if (v != .string) return false;
             self.debug_adapter_path = arena.dupe(u8, v.string) catch return false;
@@ -141,6 +149,8 @@ pub const template =
     \\    .index_dependencies = true,
     \\    // The debugger: the adapter program ("" = lldb-dap, else gdb with DAP).
     \\    .debug_adapter_path = "",
+    \\    // How zigct, the comptime debugger, is built: "Debug", "ReleaseSafe" or "ReleaseFast".
+    \\    .zigct_optimize = "Debug",
     \\    // Reopen the last session's files and layout at startup.
     \\    .restore_session = true,
     \\    // Read at startup: the Zig language server ("" = $ZIGUI_ZLS or zls) and the terminal's shell ("" = $SHELL).

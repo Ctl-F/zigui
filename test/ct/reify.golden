@@ -1,0 +1,11 @@
+stopped entry
+  comptime reify.zig:2
+  type declared struct reify.comptime.S
+stopped step
+  comptime reify.zig:3
+  | S = reify.comptime.S
+  type layout struct reify.comptime.S (2 fields)
+stopped step
+  comptime reify.zig:4
+  | S = reify.comptime.S, s = .{ .a = 1, .b = 2 }
+terminated

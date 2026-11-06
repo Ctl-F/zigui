@@ -34,6 +34,7 @@ const default_bindings = [_][2][]const u8{
     .{ "f11", "debug.step_in" },
     .{ "shift+f11", "debug.step_out" },
     .{ "ctrl+f7", "debug.comptime_here" },
+    .{ "ctrl+shift+f7", "debug.comptime_call" },
     .{ "mod+b", "ide.build" },
     .{ "ctrl+shift+f6", "ide.restart" },
     .{ "ctrl+shift+f5", "ide.build_restart" },
@@ -140,6 +141,13 @@ const App = struct {
     /// The breakpoint whose condition the prompt is asking for.
     cond_file: ?[]u8 = null,
     cond_line: u32 = 0,
+    /// The function whose arguments the prompt is asking for, and the last arguments given.
+    call_file: ?[]u8 = null,
+    call_path: ?[]u8 = null,
+    call_start: u32 = 0,
+    call_end: u32 = 0,
+    last_call_path: ?[]u8 = null,
+    last_call_args: ?[]u8 = null,
     types_dock_panel: *zigui.dock.Panel = undefined,
     debug_dock_panel: *zigui.dock.Panel = undefined,
     /// Start the debugger when the build that is running succeeds.
@@ -233,6 +241,11 @@ const App = struct {
             if (t.line != line + 1) continue;
             switch (t.kind) {
                 .main => return self.debugStart(),
+                .comptime_fn => {
+                    var at = ed.doc.lineStart(line);
+                    while (at < text.len and (text[at] == ' ' or text[at] == '\t')) at += 1;
+                    return self.comptimeCall(doc, at + 1);
+                },
                 .comptime_block => {
                     // Put the caret at the keyword and debug the block around it.
                     var at = ed.doc.lineStart(line);
@@ -309,30 +322,112 @@ const App = struct {
         };
     }
 
-    /// Ctrl+F7: debug the `comptime` block under the cursor with zigct.
-    fn debugComptime(self: *App) void {
+    /// The checks every comptime command shares (false: it said why).
+    fn comptimeGuard(self: *App) bool {
         const s = self.dbg.session;
-        if (s.active() or self.dbg.preparing()) return self.setStatus("a debug session is already running", .{});
+        if (s.active() or self.dbg.preparing()) {
+            self.setStatus("a debug session is already running", .{});
+            return false;
+        }
         self.showPanel(self.debug_dock_panel);
         self.dbgp.clearConsole();
+        if (!std.mem.eql(u8, self.zig_version, "0.17.0")) {
+            self.refuseComptime("comptime debugging needs Zig 0.17.0 (see Zig > Switch Zig Version)");
+            return false;
+        }
+        _ = self.docs.saveAll(); // the compiler reads the files from disk
+        self.typesp.clear();
+        return true;
+    }
+
+    /// The active document's text with a sentinel (caller frees).
+    fn docSource(self: *App, d: *ide.documents.Doc) ?[:0]u8 {
+        const ed = d.editor.core();
+        const text = ed.doc.textAlloc(self.gpa, 0, ed.doc.len()) catch return null;
+        defer self.gpa.free(text);
+        return self.gpa.dupeSentinel(u8, text, 0) catch null;
+    }
+
+    /// Ctrl+F7: debug the `comptime` block under the cursor with zigct.
+    fn debugComptime(self: *App) void {
+        if (!self.comptimeGuard()) return;
         const d = self.docs.active() orelse return self.refuseComptime("open a .zig file and put the cursor in a comptime block");
         if (!std.mem.endsWith(u8, d.path, ".zig")) return self.refuseComptime("the cursor is not in a .zig file");
-        if (!std.mem.eql(u8, self.zig_version, "0.17.0")) return self.refuseComptime("comptime debugging needs Zig 0.17.0 (see Zig > Switch Zig Version)");
-        _ = self.docs.saveAll(); // the compiler reads the files from disk
         const ed = d.editor.core();
-        const text = ed.doc.textAlloc(self.gpa, 0, ed.doc.len()) catch return;
-        defer self.gpa.free(text);
-        const src = self.gpa.dupeSentinel(u8, text, 0) catch return;
+        const src = self.docSource(d) orelse return;
         defer self.gpa.free(src);
         var b = (ide.comptime_scan.findBlock(self.gpa, src, ed.primaryHead()) catch null) orelse
-            return self.refuseComptime("the cursor is not inside a comptime block (or the file has syntax errors)");
+            return self.refuseComptime("the cursor is not inside a comptime block (or the file has syntax errors); to run a function with arguments use Ctrl+Shift+F7");
         defer b.deinit();
         if (b.problem.len > 0) return self.refuseComptime(b.problem);
         const abs = self.docAbs(d.path) orelse return;
         defer self.gpa.free(abs);
-        self.typesp.clear();
         self.setStatus("debugging the comptime block at line {d}", .{b.start_line});
         self.dbg.startComptime(.{ .file = abs, .start_line = b.start_line, .end_line = b.end_line, .fn_path = b.fn_path, .test_mode = b.in_test, .zig_lib_dir = self.zig_lib_dir }) catch |err| {
+            self.setStatus("could not start comptime debugging: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Ctrl+Shift+F7 (and the arrow on a function with comptime parameters): ask for arguments and
+    /// debug the function's body being run at comptime with them.
+    fn comptimeCall(self: *App, doc_opt: ?*ide.documents.Doc, at_offset: ?usize) void {
+        if (!self.comptimeGuard()) return;
+        const d = doc_opt orelse (self.docs.active() orelse return self.refuseComptime("open a .zig file and put the cursor in a function"));
+        if (!std.mem.endsWith(u8, d.path, ".zig")) return self.refuseComptime("the cursor is not in a .zig file");
+        const ed = d.editor.core();
+        const src = self.docSource(d) orelse return;
+        defer self.gpa.free(src);
+        var f = (ide.comptime_scan.findFunction(self.gpa, src, at_offset orelse ed.primaryHead()) catch null) orelse
+            return self.refuseComptime("the cursor is not inside a function (or the file has syntax errors)");
+        defer f.deinit();
+        const abs = self.docAbs(d.path) orelse return;
+        if (self.call_file) |old| self.gpa.free(old);
+        if (self.call_path) |old| self.gpa.free(old);
+        self.call_file = abs;
+        self.call_path = self.gpa.dupe(u8, f.path) catch null;
+        self.call_start = f.start_line;
+        self.call_end = f.end_line;
+        // A starting point: the last arguments for this function, or a guess from the parameter types.
+        var guess: std.ArrayListUnmanaged(u8) = .empty;
+        defer guess.deinit(self.gpa);
+        if (self.last_call_path != null and self.last_call_args != null and std.mem.eql(u8, self.last_call_path.?, f.path)) {
+            guess.appendSlice(self.gpa, self.last_call_args.?) catch {};
+        } else for (f.params, 0..) |p, i| {
+            if (i > 0) guess.appendSlice(self.gpa, ", ") catch {};
+            const t = p.type_text;
+            const g: []const u8 = if (std.mem.eql(u8, t, "type")) "u32" else if (std.mem.eql(u8, t, "bool")) "false" else if (std.mem.startsWith(u8, t, "[]const u8")) "\"\"" else if (t.len > 0 and (t[0] == 'u' or t[0] == 'i' or std.mem.eql(u8, t, "usize") or std.mem.eql(u8, t, "comptime_int"))) "0" else if (std.mem.eql(u8, t, "f32") or std.mem.eql(u8, t, "f64")) "0.0" else "undefined";
+            guess.appendSlice(self.gpa, g) catch {};
+        }
+        var buf: [400]u8 = undefined;
+        self.prompt.ask(
+            std.fmt.bufPrint(&buf, "Run at comptime: {s}  - arguments, as Zig expressions in this file's scope:", .{f.signature}) catch "Arguments to run the function with:",
+            guess.items,
+            .bind(self, onCallArgs),
+        );
+    }
+
+    fn onCallArgs(self: *App, text: []const u8) void {
+        const file = self.call_file orelse return;
+        const path = self.call_path orelse return;
+        const inject = ide.comptime_scan.callSource(self.gpa, path, text) catch return;
+        defer self.gpa.free(inject);
+        if (self.last_call_path) |o| self.gpa.free(o);
+        if (self.last_call_args) |o| self.gpa.free(o);
+        self.last_call_path = self.gpa.dupe(u8, path) catch null;
+        self.last_call_args = self.gpa.dupe(u8, std.mem.trim(u8, text, " \t")) catch null;
+        self.setStatus("debugging {s}({s}) at comptime", .{ path, std.mem.trim(u8, text, " \t") });
+        self.dbg.startComptime(.{ .file = file, .start_line = self.call_start, .end_line = self.call_end, .inject_text = inject, .zig_lib_dir = self.zig_lib_dir }) catch |err| {
+            self.setStatus("could not start comptime debugging: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Debug > Debug Comptime Evaluation of the Build: the compiler's own comptime work for the
+    /// whole artifact (container-level initializers, generic instantiations, comptime-known loops,
+    /// explicit blocks), with your breakpoints. Needs a build.zig.
+    fn comptimeBuild(self: *App) void {
+        if (!self.comptimeGuard()) return;
+        self.setStatus("debugging the comptime evaluation of the build", .{});
+        self.dbg.startComptime(.{ .file = "", .start_line = 0, .end_line = 0, .whole_build = true, .zig_lib_dir = self.zig_lib_dir }) catch |err| {
             self.setStatus("could not start comptime debugging: {s}", .{@errorName(err)});
         };
     }
@@ -343,13 +438,27 @@ const App = struct {
         self.dbgp.refresh();
     }
 
-    /// Zig > Build Comptime Debugger: write zigct's build script out and run it in the Output panel.
+    /// Zig > Build Comptime Debugger: ask for the mode (the setting is the answer to start from),
+    /// write zigct's build script out and run it in the Output panel.
     fn buildZigct(self: *App) void {
         if (self.output.running) return self.setStatus("another command is running in the Output panel", .{});
+        self.prompt.ask("Build zigct as Debug (about 3 minutes, slower to run), ReleaseSafe (about 17 minutes) or ReleaseFast:", self.loaded.settings.zigct_optimize, .bind(self, onZigctMode));
+    }
+
+    fn onZigctMode(self: *App, text: []const u8) void {
+        const t = std.mem.trim(u8, text, " \t");
+        const modes = [_][]const u8{ "Debug", "ReleaseSafe", "ReleaseFast" };
+        var mode: ?[]const u8 = null;
+        for (modes) |m| {
+            if (std.ascii.eqlIgnoreCase(t, m)) mode = m;
+        }
+        const chosen = mode orelse return self.setStatus("not a mode: use Debug, ReleaseSafe or ReleaseFast", .{});
         const script = ide.dap_zigct.installTool(self.gpa, self.io, self.environ) catch |err| return self.setStatus("could not write the zigct build script: {s}", .{@errorName(err)});
         defer self.gpa.free(script);
+        var env_arg: [40]u8 = undefined;
+        const opt = std.fmt.bufPrint(&env_arg, "ZIGCT_OPTIMIZE={s}", .{chosen}) catch return;
         self.showPanel(self.output_panel);
-        self.output.run(self.io, &.{ "sh", script }, self.project.root, sdl.wake) catch |err| {
+        self.output.run(self.io, &.{ "env", opt, "sh", script }, self.project.root, sdl.wake) catch |err| {
             self.setStatus("could not run the zigct build: {s}", .{@errorName(err)});
         };
     }
@@ -389,6 +498,10 @@ const App = struct {
             self.debugStart();
         } else if (eq(u8, name, "debug.comptime_here")) {
             self.debugComptime();
+        } else if (eq(u8, name, "debug.comptime_call")) {
+            self.comptimeCall(null, null);
+        } else if (eq(u8, name, "debug.comptime_build")) {
+            self.comptimeBuild();
         } else if (eq(u8, name, "debug.breakpoint_condition")) {
             self.breakpointCondition();
         } else if (eq(u8, name, "debug.toggle_compile_log")) {
@@ -1147,6 +1260,9 @@ pub fn main(init: std.process.Init) !void {
     const scripted = init.environ_map.get("ZIGUI_SCREENSHOT") != null;
     var app: App = .{ .dry_restart = scripted, .session_enabled = !scripted or init.environ_map.get("ZIGUI_SESSION") != null, .gpa = gpa, .io = io, .ui = &ui, .project = &project, .dock = undefined };
     defer if (app.cond_file) |f| gpa.free(f);
+    defer {
+        for ([_]?[]u8{ app.call_file, app.call_path, app.last_call_path, app.last_call_args }) |x| if (x) |b| gpa.free(b);
+    }
     app.nav = ide.nav_history.History.init(gpa);
     defer app.nav.deinit();
     defer if (app.rename_scan) |*sc| sc.deinit();
@@ -1436,6 +1552,8 @@ pub fn main(init: std.process.Init) !void {
         .{ "debug.start", "Start Debugging / Continue" },
         .{ "debug.stop", "Stop Debugging" },
         .{ "debug.comptime_here", "Debug Comptime Block at Cursor" },
+        .{ "debug.comptime_call", "Run Function at Comptime with Arguments..." },
+        .{ "debug.comptime_build", "Debug Comptime Evaluation of the Build" },
         .{ "debug.toggle_compile_log", "Comptime: Stop at @compileLog (toggle)" },
         .{ "debug.toggle_compile_error", "Comptime: Stop at Compile Errors (toggle)" },
         .{ "zig.build_zigct", "Build Comptime Debugger (zigct)" },
@@ -1529,6 +1647,8 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Run Without Debugging", .command = "ide.run" },
         .{ .label = "Stop Debugging", .command = "debug.stop" },
         .{ .label = "Debug Comptime Block at Cursor", .command = "debug.comptime_here" },
+        .{ .label = "Run Function at Comptime with Arguments...", .command = "debug.comptime_call" },
+        .{ .label = "Debug Comptime Evaluation of the Build", .command = "debug.comptime_build" },
         .{ .label = "Comptime: Stop at Compile Errors (toggle)", .command = "debug.toggle_compile_error" },
         .{ .label = "Comptime: Stop at @compileLog (toggle)", .command = "debug.toggle_compile_log" },
         .{ .separator = true },

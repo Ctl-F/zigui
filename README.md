@@ -501,6 +501,10 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   (the root wrapper imports the file so its tests are analyzed; only for the artifact's own module).
   Gutter run arrows (`MarkKind.run`, run column + `on_run`, targets from `comptime_scan.runTargets`) and
   conditional breakpoints (Shift+F9 prompt; zigct evaluates `x == 3 and p.y > 1` over the frame's locals itself).
+  Run a function with chosen arguments: the call is appended to the file's text as the compiler
+  reads it (`PerThread.updateFile` hook, own ZIR cache per call); `Debug Comptime Evaluation of the
+  Build` runs the artifact's real args (no wrapper, no target). Memoization is switched off while
+  debugging; reified types report like declared ones; `zigct_optimize` picks the build mode.
   CT-3: the hook keeps a handle table per stop so `variables` expands struct, array, slice,
   optional, union, pointer and `type` values lazily (readers only touch keys they have
   checked: Value accessors assert); `@compileLog` and errors become output events and

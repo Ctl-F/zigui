@@ -61,10 +61,16 @@
  
      if (block.instructions.items.len != 0) {
          const idx = block.instructions.items[block.instructions.items.len - 1];
-@@ -5864,6 +5871,11 @@
+@@ -5864,6 +5871,17 @@
      });
  }
  
++/// zigct: make sure a type's layout is resolved so its fields can be read (false when that fails).
++pub fn zctEnsureLayout(sema: *Sema, ty: Type) bool {
++    sema.ensureLayoutResolved(ty, LazySrcLoc.unneeded, .init) catch return false;
++    return true;
++}
++
 +/// zigct: read through a comptime pointer at the current moment (null when it cannot be read).
 +pub fn zctDeref(sema: *Sema, block: *Block, ptr_val: Value, ptr_ty: Type) ?Value {
 +    return sema.pointerDeref(block, .unneeded, ptr_val, ptr_ty) catch null;
@@ -73,7 +79,7 @@
  fn zirDbgEmptyStmt(_: *Sema, block: *Block, _: Zir.Inst.Index) CompileError!void {
      if (block.isComptime() or block.ownerModule().strip) return;
      _ = try block.addNoOp(.dbg_empty_stmt);
-@@ -5878,6 +5890,9 @@
+@@ -5878,6 +5896,9 @@
      const str_op = sema.code.instructions.items(.data)[@backingInt(inst)].str_op;
      const operand = sema.resolveInst(str_op.operand);
      const name = str_op.getStr(sema.code);
@@ -83,7 +89,17 @@
      try sema.addDbgVar(block, operand, air_tag, name);
  }
  
-@@ -7334,6 +7349,22 @@
+@@ -7221,7 +7242,8 @@
+         for (vals, args) |*v, a| v.* = sema.resolveValue(a).?.toIntern();
+         break :arg_vals vals;
+     } else undefined;
+-    if (want_memoize) memoize: {
++    // zigct: every call is evaluated (and so stepped), not answered from the memo table.
++    if (want_memoize and !zct.skipMemo()) memoize: {
+         const memoized_call_index = ip.getIfExists(.{
+             .memoized_call = .{
+                 .func = func_val.?.toIntern(),
+@@ -7334,6 +7356,22 @@
          }
      }
  
@@ -106,7 +122,40 @@
      if (!block.isComptime() and !block.is_typeof) {
          const zir_tags = sema.code.instructions.items(.tag);
          const zir_datas = sema.code.instructions.items(.data);
-@@ -26165,6 +26196,7 @@
+@@ -20440,7 +20478,9 @@
+             errdefer pt.destroyNamespace(new_namespace_index);
+             if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
+             try sema.addTypeReferenceEntry(src, .fromInterned(wip.index));
+-            return .fromIntern(wip.finish(ip, new_namespace_index));
++            const reified_ty = wip.finish(ip, new_namespace_index);
++            if (zct.enabled) zct.onType(sema, .fromInterned(reified_ty), .declared);
++            return .fromIntern(reified_ty);
+         },
+     }
+ }
+@@ -20661,7 +20701,9 @@
+             errdefer pt.destroyNamespace(new_namespace_index);
+             if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
+             try sema.addTypeReferenceEntry(src, .fromInterned(wip.index));
+-            return .fromIntern(wip.finish(ip, new_namespace_index));
++            const reified_ty = wip.finish(ip, new_namespace_index);
++            if (zct.enabled) zct.onType(sema, .fromInterned(reified_ty), .declared);
++            return .fromIntern(reified_ty);
+         },
+     }
+ }
+@@ -20813,7 +20855,9 @@
+             errdefer pt.destroyNamespace(new_namespace_index);
+             if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
+             try sema.addTypeReferenceEntry(src, .fromInterned(wip.index));
+-            return .fromIntern(wip.finish(ip, new_namespace_index));
++            const reified_ty = wip.finish(ip, new_namespace_index);
++            if (zct.enabled) zct.onType(sema, .fromInterned(reified_ty), .declared);
++            return .fromIntern(reified_ty);
+         },
+     }
+ }
+@@ -26165,6 +26209,7 @@
  
  fn emitBackwardBranch(sema: *Sema, block: *Block, src: LazySrcLoc) !void {
      sema.branch_count += 1;
@@ -114,7 +163,7 @@
      if (sema.branch_count > sema.branch_quota) {
          const msg = msg: {
              const msg = try sema.errMsg(
-@@ -35395,6 +35427,7 @@
+@@ -35395,6 +35440,7 @@
          else => |e| return e,
      };
  
@@ -122,7 +171,7 @@
      return .fromType(ty);
  }
  fn zirUnionDecl(
-@@ -35471,6 +35504,7 @@
+@@ -35471,6 +35517,7 @@
          else => |e| return e,
      };
  
@@ -130,7 +179,7 @@
      return .fromType(ty);
  }
  fn zirEnumDecl(
-@@ -35526,6 +35560,7 @@
+@@ -35526,6 +35573,7 @@
          else => |e| return e,
      };
  
@@ -138,7 +187,7 @@
      return .fromType(ty);
  }
  fn zirOpaqueDecl(
-@@ -35578,6 +35613,7 @@
+@@ -35578,6 +35626,7 @@
          else => |e| return e,
      };
  
@@ -273,6 +322,36 @@
  }
  
  /// Asserts that `struct_ty` is a non-packed non-tuple struct, and that `sema.owner` is that type.
+--- a/src/Zcu/PerThread.zig
++++ b/src/Zcu/PerThread.zig
+@@ -33,6 +33,7 @@
+ const Value = @import("../Value.zig");
+ const Zcu = @import("../Zcu.zig");
+ const Compilation = @import("../Compilation.zig");
++const zct_hook = @import("../zct_hook.zig");
+ const codegen = @import("../codegen.zig");
+ const crash_report = @import("../crash_report.zig");
+ 
+@@ -630,14 +631,17 @@
+         if (stat.size > std.math.maxInt(u32))
+             return error.FileTooBig;
+ 
+-        const source = try gpa.allocSentinel(u8, @intCast(stat.size), 0);
++        // zigct: text appended to one file's source (a call to evaluate; see `zct_hook.injectionFor`).
++        const extra: []const u8 = if (zct_hook.enabled) zct_hook.injectionFor(comp, file.path) else "";
++        const source = try gpa.allocSentinel(u8, @as(usize, @intCast(stat.size)) + extra.len, 0);
+         defer if (file.source == null) gpa.free(source);
+         var source_fr = source_file.reader(io, &.{});
+         source_fr.size = stat.size;
+-        source_fr.interface.readSliceAll(source) catch |err| switch (err) {
++        source_fr.interface.readSliceAll(source[0..@intCast(stat.size)]) catch |err| switch (err) {
+             error.ReadFailed => return source_fr.err.?,
+             error.EndOfStream => return error.UnexpectedEndOfFile,
+         };
++        @memcpy(source[@intCast(stat.size)..], extra);
+ 
+         file.source = source;
+ 
 --- a/lib/std/zig/AstGen.zig
 +++ b/lib/std/zig/AstGen.zig
 @@ -3330,11 +3330,14 @@
@@ -311,7 +390,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1094 @@
+@@ -0,0 +1,1127 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -653,6 +732,9 @@
 +    if (phase == .layout) types_layout.put(gpa, @intFromEnum(ty.toIntern()), {}) catch {};
 +    const name = typeName(zcu, ty);
 +    defer gpa.free(name);
++    // The compiler's own description of the language (`std.lang`, built by `@typeInfo` and the
++    // reify builtins) is not what the user is building.
++    if (std.mem.startsWith(u8, name, "lang.") or std.mem.indexOf(u8, name, "@typeInfo(lang.") != null) return;
 +    var file: []const u8 = "";
 +    var file_owned: ?[]u8 = null;
 +    defer if (file_owned) |f| gpa.free(f);
@@ -879,6 +961,11 @@
 +        },
 +        .struct_type => {
 +            const ty = val.toType();
++            // Field queries need the layout; resolve it now when nobody has yet (the debugger asks).
++            if (!ip.loadStructType(ty.toIntern()).want_layout and !sema.zctEnsureLayout(ty)) {
++                list.append(gpa, .{ .name = "(fields)", .text = gpa.dupe(u8, "the layout of this type could not be resolved") catch return }) catch {};
++                return;
++            }
 +            const n = ty.structFieldCount(zcu);
 +            for (0..@min(n, max_children)) |i| {
 +                const ft = ty.fieldType(i, zcu);
@@ -904,6 +991,8 @@
 +    cache_dir: []const u8 = "",
 +    /// Analyze like `zig test` (the file's `test` declarations are analyzed): for blocks inside tests.
 +    test_mode: bool = false,
++    /// Keep the compiler's memoization of comptime calls (default: off, so every call is stepped).
++    memoize: bool = false,
 +};
 +pub var launch: Launch = .{};
 +
@@ -913,6 +1002,24 @@
 +    dap = true;
 +    in_reader = Io.File.stdin().readerStreaming(io, &in_buf);
 +    out_writer = Io.File.stdout().writer(io, &out_buf);
++}
++
++/// Text appended to `inject_file` when the compiler reads it (launch `inject`): lets the debugger
++/// evaluate a call in the file's own scope (private names and all). The caller gives zigct a cache
++/// directory of its own for such a run, since cached ZIR does not know about the text.
++var inject_file: []const u8 = "";
++var inject_text: []const u8 = "";
++
++pub fn injectionFor(comp: *@import("Compilation.zig"), path: @import("Compilation.zig").Path) []const u8 {
++    if (inject_file.len == 0) return "";
++    const abs = path.toAbsolute(&comp.dirs, gpa) catch return "";
++    defer gpa.free(abs);
++    return if (std.mem.eql(u8, abs, inject_file)) inject_text else "";
++}
++
++/// Sema asks before answering a comptime call from its memo table.
++pub fn skipMemo() bool {
++    return dap and !launch.memoize;
 +}
 +
 +pub fn enableTrace() void {
@@ -1314,6 +1421,11 @@
 +    if (str(args, "sourceRoot")) |s| source_root = gpa.dupe(u8, s) catch "";
 +    stop_on_entry = boolean(args, "stopOnEntry") orelse false;
 +    launch.test_mode = boolean(args, "testMode") orelse false;
++    launch.memoize = boolean(args, "memoize") orelse false;
++    if (field(args, "inject")) |inj| {
++        if (str(inj, "file")) |f| inject_file = gpa.dupe(u8, f) catch "";
++        if (str(inj, "text")) |t| inject_text = gpa.dupe(u8, t) catch "";
++    }
 +    if (str(args, "cacheDir")) |s| launch.cache_dir = gpa.dupe(u8, s) catch "";
 +    if (field(args, "target")) |t| {
 +        if (str(t, "file")) |f| target_file = gpa.dupe(u8, f) catch "";

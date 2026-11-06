@@ -1,0 +1,9 @@
+stopped breakpoint
+  square memo.zig:2
+  comptime memo.zig:6
+  | x = 3
+stopped breakpoint
+  square memo.zig:2
+  comptime memo.zig:7
+  | x = 3
+terminated

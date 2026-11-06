@@ -1,0 +1,5 @@
+root gen2.zig
+entry
+expand 3
+run
+next

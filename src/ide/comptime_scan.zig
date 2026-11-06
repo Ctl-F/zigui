@@ -152,13 +152,149 @@ pub fn findBlock(gpa: std.mem.Allocator, source: [:0]const u8, offset: usize) !?
     return out;
 }
 
-pub const TargetKind = enum { main, comptime_block };
+/// A function the compiler runs at comptime when someone gives it arguments: it has a `comptime`
+/// or `anytype` parameter, or returns `type`.
+fn needsComptimeArgs(ast: *const Ast, fp: Ast.full.FnProto) bool {
+    var it = fp.iterate(ast);
+    while (it.next()) |p| {
+        if (p.comptime_noalias) |t| if (ast.tokenTag(t) == .keyword_comptime) return true;
+        if (p.anytype_ellipsis3 != null) return true;
+        if (p.type_expr) |te| if (ast.nodeTag(te) == .identifier and std.mem.eql(u8, ast.tokenSlice(ast.nodeMainToken(te)), "anytype")) return true;
+    }
+    if (fp.ast.return_type.unwrap()) |rt| {
+        if (ast.nodeTag(rt) == .identifier and std.mem.eql(u8, ast.tokenSlice(ast.nodeMainToken(rt)), "type")) return true;
+    }
+    return false;
+}
+
+pub const TargetKind = enum { main, comptime_block, comptime_fn };
 
 pub const Target = struct {
     /// 1-based line of `fn main` / the `comptime` keyword.
     line: u32,
     kind: TargetKind,
 };
+
+pub const Param = struct {
+    name: []const u8,
+    is_comptime: bool,
+    /// The type as written ("type", "u32", "anytype").
+    type_text: []const u8,
+};
+
+/// A function to call at comptime (see `findFunction`).
+pub const Function = struct {
+    arena: std.heap.ArenaAllocator,
+    /// How the file's scope names it: `run`, `Counter.step`.
+    path: []const u8,
+    /// 1-based first and last line of the whole declaration (the body is what gets stepped).
+    start_line: u32,
+    end_line: u32,
+    params: []Param,
+    /// `fn Pair(comptime A: type, comptime B: type) type`, one line, for prompts.
+    signature: []const u8,
+
+    pub fn deinit(self: *Function) void {
+        self.arena.deinit();
+    }
+};
+
+/// The innermost function declaration that contains `offset` (null when none does).
+pub fn findFunction(gpa: std.mem.Allocator, source: [:0]const u8, offset: usize) !?Function {
+    var ast = try Ast.parse(gpa, source, .{});
+    defer ast.deinit(gpa);
+    if (ast.errors.len > 0) return null;
+    var best: ?Ast.Node.Index = null;
+    var best_len: usize = std.math.maxInt(usize);
+    var i: u32 = 0;
+    while (i < ast.nodes.len) : (i += 1) {
+        const n: Ast.Node.Index = @enumFromInt(i);
+        if (ast.nodeTag(n) != .fn_decl) continue;
+        const sp = span(&ast, n);
+        if (offset < sp[0] or offset > sp[1]) continue;
+        if (sp[1] - sp[0] < best_len) {
+            best = n;
+            best_len = sp[1] - sp[0];
+        }
+    }
+    const node = best orelse return null;
+    const sp = span(&ast, node);
+    var out: Function = .{ .arena = .init(gpa), .path = "", .start_line = lineOf(source, sp[0]), .end_line = lineOf(source, sp[1] -| 1), .params = &.{}, .signature = "" };
+    errdefer out.arena.deinit();
+    const a = out.arena.allocator();
+    var fb: [1]Ast.Node.Index = undefined;
+    const fp = ast.fullFnProto(&fb, ast.nodeData(node).node_and_node[0]) orelse return null;
+    var params: std.ArrayListUnmanaged(Param) = .empty;
+    var it = fp.iterate(&ast);
+    while (it.next()) |p| {
+        const is_ct = if (p.comptime_noalias) |t| ast.tokenTag(t) == .keyword_comptime else false;
+        const name = if (p.name_token) |t| ast.tokenSlice(t) else "_";
+        var ty: []const u8 = if (p.anytype_ellipsis3 != null) "anytype" else "";
+        if (p.type_expr) |te| {
+            const ts = span(&ast, te);
+            ty = try a.dupe(u8, source[ts[0]..ts[1]]);
+        }
+        try params.append(a, .{ .name = try a.dupe(u8, name), .is_comptime = is_ct, .type_text = ty });
+    }
+    out.params = params.items;
+    // The signature: from `fn` to the end of the return type.
+    const first = fp.ast.fn_token;
+    const last = if (fp.ast.return_type.unwrap()) |rt| ast.lastToken(rt) else ast.lastToken(ast.nodeData(node).node_and_node[0]);
+    const sig_end = ast.tokenStart(last) + ast.tokenSlice(last).len;
+    var sig: std.ArrayListUnmanaged(u8) = .empty;
+    var prev_space = false;
+    for (source[ast.tokenStart(first)..sig_end]) |c| {
+        const sp_c = c == ' ' or c == '\n' or c == '\t' or c == '\r';
+        if (sp_c) {
+            if (!prev_space) try sig.append(a, ' ');
+            prev_space = true;
+        } else {
+            try sig.append(a, c);
+            prev_space = false;
+        }
+    }
+    out.signature = sig.items;
+    // The path: enclosing containers, then the function.
+    const Item = struct { start: usize, len: usize, name: []const u8 };
+    var items: std.ArrayListUnmanaged(Item) = .empty;
+    defer items.deinit(gpa);
+    i = 0;
+    while (i < ast.nodes.len) : (i += 1) {
+        const n: Ast.Node.Index = @enumFromInt(i);
+        const nsp = span(&ast, n);
+        if (nsp[0] > sp[0] or nsp[1] < sp[1]) continue;
+        switch (ast.nodeTag(n)) {
+            .simple_var_decl, .global_var_decl, .aligned_var_decl, .local_var_decl => {
+                const vd = ast.fullVarDecl(n) orelse continue;
+                const init_node = vd.ast.init_node.unwrap() orelse continue;
+                switch (ast.nodeTag(init_node)) {
+                    .container_decl, .container_decl_trailing, .container_decl_two, .container_decl_two_trailing, .container_decl_arg, .container_decl_arg_trailing => {},
+                    else => continue,
+                }
+                try items.append(gpa, .{ .start = nsp[0], .len = nsp[1] - nsp[0], .name = ast.tokenSlice(vd.ast.mut_token + 1) });
+            },
+            else => {},
+        }
+    }
+    std.mem.sort(Item, items.items, {}, struct {
+        fn less(_: void, x: Item, y: Item) bool {
+            return x.len > y.len;
+        }
+    }.less);
+    var path: std.ArrayListUnmanaged(u8) = .empty;
+    for (items.items) |item| {
+        try path.appendSlice(a, item.name);
+        try path.append(a, '.');
+    }
+    if (fp.name_token) |t| try path.appendSlice(a, ast.tokenSlice(t));
+    out.path = path.items;
+    return out;
+}
+
+/// The text appended to the file so that the compiler evaluates `path(args)` at comptime.
+pub fn callSource(gpa: std.mem.Allocator, path: []const u8, args: []const u8) ![]u8 {
+    return std.fmt.allocPrint(gpa, "\ncomptime {{\n    _ = {s}({s});\n}}\n", .{ path, std.mem.trim(u8, args, " \t\r\n") });
+}
 
 /// The places worth a run arrow in the gutter: top-level `fn main`, and every `comptime { ... }`
 /// block (a block, not a `comptime` expression).
@@ -179,6 +315,15 @@ pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
     var i: u32 = 0;
     while (i < ast.nodes.len) : (i += 1) {
         const n: Ast.Node.Index = @enumFromInt(i);
+        if (ast.nodeTag(n) == .fn_decl) {
+            var fb: [1]Ast.Node.Index = undefined;
+            const fp = ast.fullFnProto(&fb, ast.nodeData(n).node_and_node[0]) orelse continue;
+            const name_tok = fp.name_token orelse continue;
+            if (std.mem.eql(u8, ast.tokenSlice(name_tok), "main")) continue; // has its own arrow
+            if (!needsComptimeArgs(&ast, fp)) continue;
+            try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(n))), .kind = .comptime_fn });
+            continue;
+        }
         if (ast.nodeTag(n) != .@"comptime") continue;
         switch (ast.nodeTag(ast.nodeData(n).node)) {
             .block, .block_semicolon, .block_two, .block_two_semicolon => {},
@@ -321,4 +466,38 @@ test "run targets: main and comptime blocks, not comptime expressions" {
     try testing.expectEqual(@as(u32, 5), t[0].line);
     try testing.expectEqual(@as(u32, 2), t[1].line);
     try testing.expectEqual(@as(u32, 6), t[2].line);
+}
+
+test "findFunction: path, parameters, signature and lines; comptime functions get an arrow" {
+    const src =
+        \\pub const Box = struct {
+        \\    pub fn Of(comptime T: type, n: usize) type {
+        \\        return [n]T;
+        \\    }
+        \\};
+        \\fn plain(x: u32) u32 {
+        \\    return x;
+        \\}
+        \\
+    ;
+    var f = (try findFunction(testing.allocator, src, std.mem.indexOf(u8, src, "return [n]T").?)).?;
+    defer f.deinit();
+    try testing.expectEqualStrings("Box.Of", f.path);
+    try testing.expectEqual(@as(u32, 2), f.start_line);
+    try testing.expectEqual(@as(u32, 4), f.end_line);
+    try testing.expectEqual(@as(usize, 2), f.params.len);
+    try testing.expect(f.params[0].is_comptime);
+    try testing.expectEqualStrings("T", f.params[0].name);
+    try testing.expectEqualStrings("type", f.params[0].type_text);
+    try testing.expect(!f.params[1].is_comptime);
+    try testing.expectEqualStrings("fn Of(comptime T: type, n: usize) type", f.signature);
+    const call = try callSource(testing.allocator, f.path, " u8, 3 ");
+    defer testing.allocator.free(call);
+    try testing.expect(std.mem.indexOf(u8, call, "_ = Box.Of(u8, 3);") != null);
+    // Only the function with comptime parameters (or returning `type`) has an arrow.
+    const t = try runTargets(testing.allocator, src);
+    defer testing.allocator.free(t);
+    try testing.expectEqual(@as(usize, 1), t.len);
+    try testing.expectEqual(TargetKind.comptime_fn, t[0].kind);
+    try testing.expectEqual(@as(u32, 2), t[0].line);
 }

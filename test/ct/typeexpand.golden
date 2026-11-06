@@ -1,0 +1,7 @@
+stopped entry
+  comptime gen2.zig:15
+stopped step
+  comptime gen2.zig:16
+    P = gen2.Pair(u32,gen2.Color)
+      first = u32
+      second = gen2.Color

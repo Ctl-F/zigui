@@ -496,6 +496,18 @@ test "zigct: conditional breakpoints (comparisons of locals and fields, and/or/n
     try golden("condition_error");
 }
 
+test "zigct: types made with the reify builtins are reported and open like any struct" {
+    try golden("reify");
+}
+
+test "zigct: a call made twice with the same arguments is stepped both times (memoization is off)" {
+    try golden("memo");
+}
+
+test "zigct: a generated struct type opens into its fields even before anything asked for its layout" {
+    try golden("typeexpand");
+}
+
 test "zigct: stop at a compile error before the stack unwinds" {
     try golden("error");
 }

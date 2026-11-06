@@ -49,6 +49,12 @@ pub const ComptimeOptions = struct {
     file: []const u8,
     start_line: u32,
     end_line: u32,
+    /// Evaluate the whole build's comptime work instead of one block: no wrappers, no target
+    /// (needs a `build.zig`); breakpoints stop wherever the compiler evaluates them.
+    whole_build: bool = false,
+    /// Text appended to `file` for the compiler (`comptime { _ = f(args); }`): runs a function with
+    /// arguments the user chose. The block lines then name the function's body.
+    inject_text: []const u8 = "",
     /// The block is inside a `test` declaration: analyze like `zig test`.
     test_mode: bool = false,
     /// What the block needs referenced (`comptime_scan.Block.fn_path`).
@@ -228,9 +234,13 @@ pub const Debugger = struct {
             return error.NoZigct;
         };
         defer self.gpa.free(ct);
-        if (self.project.relPath(opts.file) == null) {
+        if (!opts.whole_build and self.project.relPath(opts.file) == null) {
             self.refuse("the block is outside the project");
             return error.OutsideProject;
+        }
+        if (opts.whole_build and (!self.project.hasBuildZig() or builtin.os.tag == .windows)) {
+            self.refuse("debugging the whole build's comptime evaluation needs a build.zig (and is not available on Windows yet)");
+            return error.NoBuild;
         }
         if (!self.project.hasBuildZig() or builtin.os.tag == .windows or !opts.read_build) return self.launchComptime(ct, opts, null);
 
@@ -264,6 +274,8 @@ pub const Debugger = struct {
                 .end_line = opts.end_line,
                 .fn_path = try self.gpa.dupe(u8, opts.fn_path),
                 .zig_lib_dir = try self.gpa.dupe(u8, opts.zig_lib_dir),
+                .inject_text = try self.gpa.dupe(u8, opts.inject_text),
+                .whole_build = opts.whole_build,
                 .stop_on_entry = opts.stop_on_entry,
                 .test_mode = opts.test_mode,
             },
@@ -286,6 +298,7 @@ pub const Debugger = struct {
         self.gpa.free(p.opts.file);
         self.gpa.free(p.opts.fn_path);
         self.gpa.free(p.opts.zig_lib_dir);
+        self.gpa.free(p.opts.inject_text);
         self.gpa.destroy(p);
     }
 
@@ -337,6 +350,7 @@ pub const Debugger = struct {
         o.file = a.dupe(u8, p.opts.file) catch return null;
         o.fn_path = a.dupe(u8, p.opts.fn_path) catch return null;
         o.zig_lib_dir = a.dupe(u8, p.opts.zig_lib_dir) catch return null;
+        o.inject_text = a.dupe(u8, p.opts.inject_text) catch return null;
         self.cancelPrep();
         return o;
     }
@@ -350,6 +364,11 @@ pub const Debugger = struct {
         if (compiles.len == 0) {
             self.session.say(text[text.len -| 1500..]);
             return self.refuse("the build did not report any compile step: see the messages above");
+        }
+        if (opts.whole_build) {
+            const whole = comptime_graph.planWhole(a, compiles) catch null;
+            self.launchComptime(ct, opts, whole) catch {};
+            return;
         }
         const plan = comptime_graph.plan(a, compiles, self.project.root, opts.file, opts.fn_path, opts.test_mode) catch |err| {
             if (err == error.TestNotInRootModule) return self.refuse("a block in a test can only be debugged when its file belongs to the artifact's own module (not to a dependency)");
@@ -425,16 +444,24 @@ pub const Debugger = struct {
         try args.appendSlice(gpa, &.{ "--zig-lib-dir", opts.zig_lib_dir });
 
         const home = if (self.environ) |e| e.get("HOME") orelse "/tmp" else "/tmp";
-        const cache = try std.fmt.allocPrint(gpa, "{s}/.cache/zigui-ide/zigct/cache", .{home});
+        // Appended text changes what the files mean, and cached ZIR does not know: such a run
+        // gets a cache of its own, named after the text.
+        const cache = if (opts.inject_text.len > 0)
+            try std.fmt.allocPrint(gpa, "{s}/.cache/zigui-ide/zigct/cache-inject/{x}", .{ home, std.hash.Wyhash.hash(0, opts.inject_text) })
+        else
+            try std.fmt.allocPrint(gpa, "{s}/.cache/zigui-ide/zigct/cache", .{home});
         defer gpa.free(cache);
+        const Target = struct { file: []const u8, startLine: u32, endLine: u32 };
+        const Inject = struct { file: []const u8, text: []const u8 };
         const launch = try std.json.Stringify.valueAlloc(gpa, .{
             .zigArgs = args.items,
             .sourceRoot = self.project.root,
             .cacheDir = cache,
             .stopOnEntry = opts.stop_on_entry,
             .testMode = opts.test_mode,
-            .target = .{ .file = opts.file, .startLine = opts.start_line, .endLine = opts.end_line },
-        }, .{});
+            .target = if (opts.whole_build) null else @as(?Target, .{ .file = opts.file, .startLine = opts.start_line, .endLine = opts.end_line }),
+            .inject = if (opts.inject_text.len > 0) @as(?Inject, .{ .file = opts.file, .text = opts.inject_text }) else null,
+        }, .{ .emit_null_optional_fields = false });
         defer gpa.free(launch);
 
         if (self.runner) |r| {
@@ -867,12 +894,7 @@ fn stoppedAfter(d: *Debugger, count: u32) bool {
     return d.session.state == .stopped and d.session.stop_count > count and isStopped(d);
 }
 
-test "comptime session in a project with a dependency: the build's module graph is used, so the block can import and step into the package" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var p = try project_mod.testProject(&tmp);
-    defer p.close();
+fn writeDepProject(tmp: *testing.TmpDir, p: *project_mod.Project) !void {
     try tmp.dir.createDirPath(testing.io, "mylib/src");
     try p.writeFile("build.zig.zon",
         \\.{
@@ -939,6 +961,15 @@ test "comptime session in a project with a dependency: the build's module graph 
         \\}
         \\
     );
+}
+
+test "comptime session in a project with a dependency: the build's module graph is used, so the block can import and step into the package" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    try writeDepProject(&tmp, &p);
     var env = try testing.environ.createMap(testing.allocator);
     defer env.deinit();
     const d = try Debugger.create(testing.allocator, testing.io, &p, &env, .{});
@@ -1039,4 +1070,96 @@ test "comptime session for a block inside a test declaration runs in test mode" 
     try pumpUntil(d, 30000, isTerminated);
     d.poll(0);
     try testing.expect(!p.exists(comptime_root));
+}
+
+test "comptime session for a function called with chosen arguments (appended call): enters the body, a private function works" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    try p.writeFile("src/gen.zig",
+        \\fn Pair(comptime A: type, comptime B: type) type {
+        \\    const n = @sizeOf(A) + @sizeOf(B);
+        \\    return struct {
+        \\        first: A,
+        \\        second: B,
+        \\        pub const size = n;
+        \\    };
+        \\}
+        \\
+    );
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    const d = try Debugger.create(testing.allocator, testing.io, &p, &env, .{});
+    defer d.destroy();
+    const ct = zigct.find(testing.allocator, testing.io, &env) orelse {
+        std.debug.print("zigct is not built: skipping (tools/zigct/build.sh)\n", .{});
+        return error.SkipZigTest;
+    };
+    testing.allocator.free(ct);
+    const lib = zigLibDir(testing.allocator, testing.io) orelse return error.SkipZigTest;
+    defer testing.allocator.free(lib);
+    const abs = try p.absPath(testing.allocator, "src/gen.zig");
+    defer testing.allocator.free(abs);
+    const inject = try comptime_scan.callSource(testing.allocator, "Pair", "u8, u16");
+    defer testing.allocator.free(inject);
+    try d.startComptime(.{ .file = abs, .start_line = 1, .end_line = 8, .inject_text = inject, .zig_lib_dir = lib, .read_build = false });
+    try pumpUntil(d, 30000, isStopped);
+    const s = d.session;
+    if (s.state != .stopped) {
+        for (s.console.items) |l| std.debug.print("console: {s}\n", .{l});
+        return error.TestUnexpectedResult;
+    }
+    // Stopped in Pair's body, with the arguments as locals.
+    try testing.expectEqualStrings("Pair", s.frames[0].name);
+    try testing.expectEqual(@as(u32, 2), s.frames[0].line);
+    const locals = s.variables(s.scopes[0].reference).?;
+    try testing.expectEqualStrings("A", locals[0].name);
+    try testing.expectEqualStrings("u8", locals[0].value);
+    try testing.expectEqualStrings("B", locals[1].name);
+    s.continueRun();
+    try pumpUntil(d, 30000, isTerminated);
+    d.poll(0);
+    try testing.expect(!p.exists(comptime_root));
+}
+
+test "whole-build comptime debugging: a breakpoint in a dependency stops when the compiler evaluates the call" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    try writeDepProject(&tmp, &p);
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    const d = try Debugger.create(testing.allocator, testing.io, &p, &env, .{});
+    defer d.destroy();
+    const ct = zigct.find(testing.allocator, testing.io, &env) orelse {
+        std.debug.print("zigct is not built: skipping (tools/zigct/build.sh)\n", .{});
+        return error.SkipZigTest;
+    };
+    testing.allocator.free(ct);
+    const lib = zigLibDir(testing.allocator, testing.io) orelse return error.SkipZigTest;
+    defer testing.allocator.free(lib);
+    // `mylib.triple(t)` in main.zig's comptime block runs `triple` at comptime: stop inside it.
+    const dep_file = try p.absPath(testing.allocator, "mylib/src/mylib.zig");
+    defer testing.allocator.free(dep_file);
+    try d.session.setBreakpoint(dep_file, 2, true, "x == 1");
+    try d.startComptime(.{ .file = "", .start_line = 0, .end_line = 0, .whole_build = true, .stop_on_entry = false, .zig_lib_dir = lib });
+    try pumpUntil(d, 120000, isStopped);
+    const s = d.session;
+    if (s.state != .stopped) {
+        for (s.console.items) |l| std.debug.print("console: {s}\n", .{l});
+        return error.TestUnexpectedResult;
+    }
+    try testing.expectEqualStrings("breakpoint", s.stop_reason);
+    try testing.expect(std.mem.indexOf(u8, s.frames[0].name, "triple") != null);
+    try testing.expect(std.mem.endsWith(u8, s.frames[0].path, "mylib/src/mylib.zig"));
+    // The caller is the project's comptime block.
+    try testing.expectEqualStrings("comptime", s.frames[1].name);
+    s.continueRun();
+    try pumpUntil(d, 30000, isTerminated);
+    // No wrapper files were written for a whole-build run.
+    try testing.expect(!p.exists("src/.zigct-root.zig"));
 }

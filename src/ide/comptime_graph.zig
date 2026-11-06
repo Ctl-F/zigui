@@ -123,6 +123,27 @@ fn dropped(tok: []const u8) enum { no, one, two } {
     return .no;
 }
 
+/// The first artifact of the build as it is: nothing is wrapped or replaced, so the compiler
+/// evaluates at comptime everything the real build does (null when the build reports none).
+pub fn planWhole(a: std.mem.Allocator, compiles: []const Compile) !?Plan {
+    if (compiles.len == 0) return null;
+    const c = compiles[0];
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < c.args.len) : (i += 1) {
+        switch (dropped(c.args[i])) {
+            .two => {
+                i += 1;
+                continue;
+            },
+            .one => continue,
+            .no => {},
+        }
+        try out.append(a, c.args[i]);
+    }
+    return .{ .args = try out.toOwnedSlice(a), .files = &.{}, .module = c.modules[0].name };
+}
+
 /// A block inside a `test` is evaluated by analyzing like `zig test`, which only takes the tests of
 /// the artifact's own (root) module: the file must belong to it.
 pub const TestError = error{TestNotInRootModule};
@@ -306,4 +327,20 @@ test "colour codes in the build's output do not hide the compile commands" {
     try testing.expectEqual(@as(usize, 1), cs.len);
     try testing.expectEqualStrings("Lib", cs[0].modules[1].name);
     try testing.expectEqualStrings("src/root.zig", cs[0].modules[1].root);
+}
+
+test "planWhole keeps the artifact's arguments and drops output and cache flags" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cs = try parse(a, sample);
+    const p = (try planWhole(a, cs)).?;
+    try testing.expectEqual(@as(usize, 0), p.files.len);
+    var joined: std.ArrayListUnmanaged(u8) = .empty;
+    for (p.args) |t| {
+        try joined.appendSlice(a, t);
+        try joined.append(a, ' ');
+    }
+    try testing.expectEqualStrings("-Odebug --dep mylib -Mroot=src/main.zig -Mmylib=mylib/src/mylib.zig ", joined.items);
+    try testing.expect((try planWhole(a, &.{})) == null);
 }
