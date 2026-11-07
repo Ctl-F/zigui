@@ -213,6 +213,8 @@ pub const Dock = struct {
     /// The dock's own node (`node`).
     host: Handle,
     area: Handle = Handle.invalid,
+    /// Whether the tabs have an × (`Options.closable_tabs`).
+    closable_tabs: bool = true,
     root: ?*Node = null,
     floats: std.ArrayListUnmanaged(*Float) = .empty,
     panels: std.ArrayListUnmanaged(*Panel) = .empty,
@@ -249,6 +251,9 @@ pub const Dock = struct {
         style: Style = .{},
         /// Panels to create up front (see `panels`); you still dock them.
         titles: []const []const u8 = &.{},
+        /// Tabs have an × (default). Off for a dock whose panels have no other way back, such as
+        /// the designer's Props/Style/Layout/Events sections.
+        closable_tabs: bool = true,
     };
 
     pub const listened_kinds = [_]event.EventKind{};
@@ -265,6 +270,7 @@ pub const Dock = struct {
     }
 
     pub fn apply(self: *Dock, o: Options) !void {
+        self.closable_tabs = o.closable_tabs;
         const tree = &self.ui.tree;
         try tree.setLabel(self.node, "Dock");
         self.area = try tree.create(.{ .style = .{ .direction = .column, .grow = 1 } });
@@ -927,7 +933,7 @@ pub const Dock = struct {
     fn buildGroup(self: *Dock, n: *Node, parent: Handle) !void {
         const t = try self.ui.add(TabPanel, parent, .{
             .style = .{ .width = .fill, .height = .fill },
-            .closable = true,
+            .closable = self.closable_tabs,
             .close_removes = false,
             .on_change = event.Callback.bind(n, Node.onChange),
             .on_close = event.Callback.bind(n, Node.onClose),
@@ -1501,6 +1507,26 @@ test "the tab context menu floats and closes panels; destroyPanel frees everythi
     try r.settle();
     try testing.expectEqual(@as(usize, 0), d.floats.items.len);
     try testing.expectEqual(@as(usize, 1), d.panels.items.len);
+}
+
+test "a dock with closable_tabs off has tabs without a close button" {
+    var ui = try Ui.init(testing.allocator);
+    defer ui.deinit();
+    const d = try ui.add(Dock, ui.tree.root, .{ .closable_tabs = false });
+    const a = try d.addPanel("A");
+    const b = try d.addPanel("B");
+    try d.dockTab(a, null);
+    try d.dockTab(b, a);
+    var it = ui.tab_panels.iterator();
+    var seen: usize = 0;
+    while (it.next()) |e| {
+        seen += 1;
+        try testing.expect(!e.ptr.props.closable);
+    }
+    try testing.expect(seen > 0);
+    // Closing in code still works (the host decides when a panel goes).
+    d.closePanel(b);
+    try testing.expect(b.state == .hidden);
 }
 
 test "requestClose asks the hook; setTitle renames the tab; dockTab falls back to the last group" {

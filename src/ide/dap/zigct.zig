@@ -20,6 +20,10 @@ const testing = std.testing;
 
 pub const version = "0.17.0";
 
+/// The protocol level of the patch this IDE was built with (`zct_hook.level`). An older zigct
+/// answers `initialize` with a lower level (or none): the IDE says to rebuild it.
+pub const required_level: u32 = 1;
+
 /// The zigct binary: `ZIGUI_ZIGCT`, else `~/.cache/zigui-ide/zigct/<version>/bin/zigct`. Null when not built.
 pub fn find(gpa: std.mem.Allocator, io: std.Io, environ: ?*const std.process.Environ.Map) ?[]u8 {
     const env = environ orelse return null;

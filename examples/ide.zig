@@ -527,7 +527,7 @@ const App = struct {
             self.setStatus("comptime debugging {s} at @compileLog", .{if (s.break_compile_log) "stops" else "does not stop"});
         } else if (eq(u8, name, "debug.toggle_comptime_std")) {
             s.setComptimeStd(!s.comptime_std);
-            self.setStatus("comptime debugging {s} into the standard library", .{if (s.comptime_std) "steps" else "does not step"});
+            self.setStatus("comptime debugging {s} into the standard library{s}", .{ if (s.comptime_std) "steps" else "does not step", if (s.comptime_std and s.zigct_outdated) " (but this zigct is older than the IDE: rebuild it)" else "" });
         } else if (eq(u8, name, "debug.toggle_compile_error")) {
             s.break_compile_error = !s.break_compile_error;
             s.sendExceptionFilters();

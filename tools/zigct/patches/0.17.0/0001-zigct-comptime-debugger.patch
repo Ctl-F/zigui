@@ -390,7 +390,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1148 @@
+@@ -0,0 +1,1153 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -404,6 +404,10 @@
 +const Zcu = @import("Zcu.zig");
 +const Value = @import("Value.zig");
 +const Type = @import("Type.zig");
++
++/// The version of this patch's protocol (the IDE asks for the level it needs: `zigct.required_level`).
++/// 1: includeStd / zigct/setScope (stepping into the standard library).
++pub const level: u32 = 1;
 +
 +pub var enabled: bool = false;
 +var dap: bool = false;
@@ -1362,6 +1366,7 @@
 +            respond(rs, cmd, true, .{
 +                .supportsConfigurationDoneRequest = true,
 +                .supportsExceptionInfoRequest = true,
++                .zigctLevel = level,
 +                .exceptionBreakpointFilters = [_]struct { filter: []const u8, label: []const u8, default: bool }{
 +                    .{ .filter = "compile_error", .label = "Compile errors", .default = false },
 +                    .{ .filter = "compile_log", .label = "@compileLog calls", .default = false },

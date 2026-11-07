@@ -650,7 +650,7 @@ pub const Builder = struct {
         const inspector = self.inspector_panel.content;
         self.skin(inspector, .{ .direction = .column, .gap = Length.px(6), .padding = Edges.all(8), .grow = 1 }, panel_bg);
         self.inspector_tabs = try self.node(inspector, .{ .direction = .column, .gap = Length.px(6), .shrink = 0 });
-        self.inspector_dock = try Dock.create(ui, inspector, .{ .style = .{ .grow = 1 } });
+        self.inspector_dock = try Dock.create(ui, inspector, .{ .style = .{ .grow = 1 }, .closable_tabs = false });
         const section_names = [4][]const u8{ "Props", "Style", "Layout", "Events" };
         for (section_names, 0..) |name, i| {
             const sp = try self.inspector_dock.addPanel(name);

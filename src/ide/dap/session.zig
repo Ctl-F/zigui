@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const client_mod = @import("client.zig");
+const zigct = @import("zigct.zig");
 const Client = client_mod.Client;
 const strOf = client_mod.strOf;
 const intOf = client_mod.intOf;
@@ -131,6 +132,8 @@ pub const Session = struct {
     break_compile_log: bool = false,
     /// A comptime session also stops in the standard library (otherwise only your files are stops).
     comptime_std: bool = false,
+    /// The zigct that answered is older than this IDE expects (see `zigct.required_level`).
+    zigct_outdated: bool = false,
     /// Gets the adapter's non-standard events (names with a `/`).
     on_custom: ?CustomHook = null,
     /// Breakpoints, in the order they were added.
@@ -311,6 +314,11 @@ pub const Session = struct {
 
     fn onInitialize(self: *Session, res: *const client_mod.Response) void {
         if (!res.ok) return self.fail(if (res.message.len > 0) res.message else "the adapter refused to initialize");
+        if (self.isComptime()) {
+            const have: i64 = if (res.body == .object) (intOf(res.body.object.get("zigctLevel")) orelse 0) else 0;
+            self.zigct_outdated = have < zigct.required_level;
+            if (self.zigct_outdated) self.say("[this zigct is older than the IDE expects (protocol level " ++ std.fmt.comptimePrint("{d}", .{zigct.required_level}) ++ " needed): newer features such as stepping into the standard library may not work. Rebuild the IDE (zig build ide) and then run Zig > Build Comptime Debugger again: the build uses the patch inside the IDE you are running.]");
+        }
         const l = self.launch orelse return;
         const cwd: ?[]const u8 = if (l.cwd.len > 0) l.cwd else null;
         const hook = client_mod.ResponseHook.bind(self, onLaunch);
@@ -782,6 +790,8 @@ const Fake = struct {
     /// Stop (event) right after `configurationDone`, and after continue/next with this reason.
     stop_after_configure: bool = true,
     refuse_launch: bool = false,
+    /// The `zigctLevel` the fake claims in its `initialize` answer (null: none, like an old zigct).
+    zigct_level: ?u32 = null,
 
     fn deinit(self: *Fake) void {
         for (self.requests.items) |r| self.gpa.free(r);
@@ -815,7 +825,9 @@ const Fake = struct {
         const cmd = strOf(msg.object.get("command")) orelse return;
         const ok = "{{\"seq\":0,\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"{s}\"";
         if (std.mem.eql(u8, cmd, "initialize")) {
-            self.feed(ok ++ ",\"body\":{{}}}}", .{ seq, cmd });
+            if (self.zigct_level) |lv| {
+                self.feed(ok ++ ",\"body\":{{\"zigctLevel\":{d}}}}}", .{ seq, cmd, lv });
+            } else self.feed(ok ++ ",\"body\":{{}}}}", .{ seq, cmd });
         } else if (std.mem.eql(u8, cmd, "launch")) {
             if (self.refuse_launch) return self.feed("{{\"seq\":0,\"type\":\"response\",\"request_seq\":{d},\"success\":false,\"command\":\"launch\",\"message\":\"no such program\"}}", .{seq});
             self.feed(ok ++ "}}", .{ seq, cmd });
@@ -977,6 +989,34 @@ test "breakpoints added, moved and removed during a stop are sent again; evaluat
     s.evaluate("x + 1");
     try testing.expectEqualStrings("> x + 1", s.console.items[s.console.items.len - 2]);
     try testing.expectEqualStrings("43", s.console.items[s.console.items.len - 1]);
+}
+
+test "a comptime session notices a zigct older than the IDE expects" {
+    var old: Fake = .{ .gpa = testing.allocator };
+    defer old.deinit();
+    const s = try makeSession(&old);
+    defer s.destroy();
+    try s.start(.{ .program = "", .raw_launch = "{}" });
+    try testing.expect(s.zigct_outdated);
+    var saw_note = false;
+    for (s.console.items) |l| {
+        if (std.mem.indexOf(u8, l, "older than the IDE") != null) saw_note = true;
+    }
+    try testing.expect(saw_note);
+
+    var current: Fake = .{ .gpa = testing.allocator, .zigct_level = zigct.required_level };
+    defer current.deinit();
+    const s2 = try makeSession(&current);
+    defer s2.destroy();
+    try s2.start(.{ .program = "", .raw_launch = "{}" });
+    try testing.expect(!s2.zigct_outdated);
+    // A runtime session never complains (its adapter is lldb-dap, not zigct).
+    var rt: Fake = .{ .gpa = testing.allocator };
+    defer rt.deinit();
+    const s3 = try makeSession(&rt);
+    defer s3.destroy();
+    try s3.start(.{ .program = "/x" });
+    try testing.expect(!s3.zigct_outdated);
 }
 
 test "a refused launch ends the session with the adapter's message; stop disconnects" {
