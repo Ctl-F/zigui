@@ -61,6 +61,8 @@ const default_bindings = [_][2][]const u8{
 };
 
 const App = struct {
+    /// The menu bar, so on/off settings can show a check mark (`syncMenuChecks`).
+    menubar: *zigui.MenuBar = undefined,
     gpa: std.mem.Allocator,
     io: std.Io,
     ui: *Ui,
@@ -529,13 +531,16 @@ const App = struct {
         } else if (eq(u8, name, "debug.toggle_compile_log")) {
             s.break_compile_log = !s.break_compile_log;
             s.sendExceptionFilters();
+            self.syncMenuChecks();
             self.setStatus("comptime debugging {s} at @compileLog", .{if (s.break_compile_log) "stops" else "does not stop"});
         } else if (eq(u8, name, "debug.toggle_comptime_std")) {
             s.setComptimeStd(!s.comptime_std);
+            self.syncMenuChecks();
             self.setStatus("comptime debugging {s} into the standard library{s}", .{ if (s.comptime_std) "steps" else "does not step", if (s.comptime_std and s.zigct_outdated) " (but this zigct is older than the IDE: rebuild it)" else "" });
         } else if (eq(u8, name, "debug.toggle_compile_error")) {
             s.break_compile_error = !s.break_compile_error;
             s.sendExceptionFilters();
+            self.syncMenuChecks();
             self.setStatus("comptime debugging {s} at compile errors", .{if (s.break_compile_error) "stops" else "does not stop"});
         } else if (eq(u8, name, "debug.stop")) {
             self.debug_after_build = false;
@@ -690,6 +695,15 @@ const App = struct {
         };
         defer self.gpa.free(made);
         self.launchOn(made);
+    }
+
+    /// Check marks on the Debug menu's on/off settings, from the debug session's flags.
+    fn syncMenuChecks(self: *App) void {
+        if (!self.debug_ready) return;
+        const s = self.dbg.session;
+        _ = self.menubar.setChecked("debug.toggle_compile_error", s.break_compile_error);
+        _ = self.menubar.setChecked("debug.toggle_compile_log", s.break_compile_log);
+        _ = self.menubar.setChecked("debug.toggle_comptime_std", s.comptime_std);
     }
 
     fn setStatus(self: *App, comptime fmt: []const u8, args: anytype) void {
@@ -1304,6 +1318,7 @@ pub fn main(init: std.process.Init) !void {
     // Add Menu Bar
     const bar = try zigui.MenuBar.create(&ui, ui.tree.root, .{});
     defer bar.destroy();
+    app.menubar = bar;
     
     const dock = try zigui.Dock.create(&ui, ui.tree.root, .{ .style = .{ .grow = 1 } });
     app.dock = dock;
@@ -1579,9 +1594,9 @@ pub fn main(init: std.process.Init) !void {
         .{ "debug.comptime_here", "Debug Comptime Block at Cursor" },
         .{ "debug.comptime_call", "Run Function at Comptime with Arguments..." },
         .{ "debug.comptime_build", "Debug Comptime Evaluation of the Build" },
-        .{ "debug.toggle_compile_log", "Comptime: Stop at @compileLog (toggle)" },
-        .{ "debug.toggle_comptime_std", "Comptime: Step into the Standard Library (toggle)" },
-        .{ "debug.toggle_compile_error", "Comptime: Stop at Compile Errors (toggle)" },
+        .{ "debug.toggle_compile_log", "Comptime: Stop at @compileLog" },
+        .{ "debug.toggle_comptime_std", "Comptime: Step into the Standard Library" },
+        .{ "debug.toggle_compile_error", "Comptime: Stop at Compile Errors" },
         .{ "zig.build_zigct", "Build Comptime Debugger (zigct)" },
         .{ "debug.toggle_breakpoint", "Toggle Breakpoint" },
         .{ "debug.breakpoint_condition", "Breakpoint Condition..." },
@@ -1675,9 +1690,9 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Debug Comptime Block at Cursor", .command = "debug.comptime_here" },
         .{ .label = "Run Function at Comptime with Arguments...", .command = "debug.comptime_call" },
         .{ .label = "Debug Comptime Evaluation of the Build", .command = "debug.comptime_build" },
-        .{ .label = "Comptime: Stop at Compile Errors (toggle)", .command = "debug.toggle_compile_error" },
-        .{ .label = "Comptime: Stop at @compileLog (toggle)", .command = "debug.toggle_compile_log" },
-        .{ .label = "Comptime: Step into the Standard Library (toggle)", .command = "debug.toggle_comptime_std" },
+        .{ .label = "Comptime: Stop at Compile Errors", .command = "debug.toggle_compile_error" },
+        .{ .label = "Comptime: Stop at @compileLog", .command = "debug.toggle_compile_log" },
+        .{ .label = "Comptime: Step into the Standard Library", .command = "debug.toggle_comptime_std" },
         .{ .separator = true },
         .{ .label = "Step Over", .command = "debug.step_over" },
         .{ .label = "Step Into", .command = "debug.step_in" },
@@ -1705,6 +1720,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Build and Restart the IDE", .command = "ide.build_restart" },
     }, null);
 
+    app.syncMenuChecks();
     app.default_layout = try dock.saveLayout(gpa);
     var restored = false;
     if (app.session_enabled and app.loaded.settings.restore_session and reopen.len == 0) {

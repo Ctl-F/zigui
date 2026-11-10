@@ -64,6 +64,7 @@ try bar.addMenu("File", &amp;.{
     .{ .label = "Quit", .command = "app.quit" },
 }, null);
 try bar.addMenu("Edit", &amp;.{ .{ .label = "Undo", .command = "edit.undo" } }, null);</code></pre>
+<p><code>bar.setChecked("debug.std", on)</code> shows or hides the check mark on every item (submenus too) whose <code>command</code> matches, so a menu item can display an on/off setting: call it whenever the setting changes. It returns how many items matched.</p>
 <p>Clicking a title opens its menu below it; while one is open, moving over another title switches to it; clicking the open title again closes it. The optional last argument is a <code>PickHook</code> for that menu. Like <a href="../forms.html">Form</a>, the bar is a heap object you <code>destroy</code>. Put <code>bar.node</code> in your layout. It looks like an application menu bar: a strip (<code>.background</code>) of plain titles that highlight on hover and while their menu is open. Pass <code>.style</code> in the options to size or pad it.</p>
 
 <h2>MenuBar in documents</h2>

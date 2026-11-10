@@ -162,6 +162,28 @@ pub const MenuBar = struct {
         self.out.menu_count = @intCast(self.tops.items.len);
     }
 
+    /// Show or hide the check mark on every item whose `command` is `command`, in all menus
+    /// (submenus too). Use it to make a menu item a visible on/off setting: call it when the
+    /// setting changes. Returns how many items matched.
+    pub fn setChecked(self: *MenuBar, command: []const u8, checked: bool) usize {
+        var n: usize = 0;
+        for (self.tops.items) |top| n += setCheckedIn(top.items, command, checked);
+        return n;
+    }
+
+    fn setCheckedIn(items: []menu.Item, command: []const u8, checked: bool) usize {
+        var n: usize = 0;
+        for (items) |*it| {
+            if (it.command) |c| if (std.mem.eql(u8, c, command)) {
+                it.checked = checked;
+                n += 1;
+            };
+            // Submenu items are const slices in the type, but live in the top's arena.
+            if (it.submenu.len > 0) n += setCheckedIn(@constCast(it.submenu), command, checked);
+        }
+        return n;
+    }
+
     fn newTop(self: *MenuBar, label: []const u8, items: []const menu.Item, on_pick: ?menu.PickHook, from_text: bool) !*Top {
         const gpa = self.ui.gpa;
         const top = try gpa.create(Top);
@@ -471,4 +493,22 @@ test "menus text defines titles, items, commands, separators and submenus; code-
     try r.click(again[0], again[1]);
     try testing.expect(r.ui.menuOpen());
     r.ui.closeMenu();
+}
+
+test "setChecked marks the items of a command, also in submenus" {
+    var r = try Rig.init();
+    defer r.deinit();
+    const bar = try MenuBar.create(&r.ui, r.ui.tree.root, .{});
+    defer bar.destroy();
+    try bar.addMenu("Debug", &.{
+        .{ .label = "Std", .command = "a.std" },
+        .{ .label = "More", .submenu = &.{.{ .label = "Std again", .command = "a.std" }} },
+        .{ .label = "Other", .command = "a.other" },
+    }, null);
+    try testing.expectEqual(@as(usize, 2), bar.setChecked("a.std", true));
+    try testing.expect(bar.tops.items[0].items[0].checked);
+    try testing.expect(bar.tops.items[0].items[1].submenu[0].checked);
+    try testing.expect(!bar.tops.items[0].items[2].checked);
+    _ = bar.setChecked("a.std", false);
+    try testing.expect(!bar.tops.items[0].items[0].checked);
 }
