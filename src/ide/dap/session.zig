@@ -131,7 +131,7 @@ pub const Session = struct {
     break_compile_error: bool = true,
     break_compile_log: bool = false,
     /// A comptime session also stops in the standard library (otherwise only your files are stops).
-    comptime_std: bool = false,
+    comptime_std: bool = true,
     /// The zigct that answered is older than this IDE expects (see `zigct.required_level`).
     zigct_outdated: bool = false,
     /// Gets the adapter's non-standard events (names with a `/`).

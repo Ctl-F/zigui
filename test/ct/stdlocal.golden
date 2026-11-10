@@ -1,0 +1,38 @@
+stopped entry
+  main stdlocal.zig:9
+  callMain start.zig:814
+  callMainWithArgs start.zig:723
+  posixCallMainAndExit start.zig:647
+stopped step
+  main stdlocal.zig:10
+  callMain start.zig:814
+  callMainWithArgs start.zig:723
+  posixCallMainAndExit start.zig:647
+stopped step
+  ArrayList std.zig:53
+  main stdlocal.zig:10
+  callMain start.zig:814
+  callMainWithArgs start.zig:723
+  posixCallMainAndExit start.zig:647
+  | T = stdlocal.Foo
+stopped step
+  mem array_list.zig:5
+  ArrayList std.zig:53
+  main stdlocal.zig:10
+  callMain start.zig:814
+  callMainWithArgs start.zig:723
+  posixCallMainAndExit start.zig:647
+stopped step
+  Aligned array_list.zig:632
+  ArrayList std.zig:53
+  main stdlocal.zig:10
+  callMain start.zig:814
+  callMainWithArgs start.zig:723
+  posixCallMainAndExit start.zig:647
+stopped step
+  main stdlocal.zig:11
+  callMain start.zig:814
+  callMainWithArgs start.zig:723
+  posixCallMainAndExit start.zig:647
+  | t = array_list.Aligned(stdlocal.Foo,null)
+terminated

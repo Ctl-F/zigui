@@ -249,10 +249,8 @@ const App = struct {
                 },
                 .comptime_block => {
                     // The block that starts on the clicked line, wherever the caret is.
-                    var at = ed.doc.lineStart(line);
-                    while (at < text.len and (text[at] == ' ' or text[at] == '\t')) at += 1;
                     if (!self.comptimeGuard()) return;
-                    return self.debugComptimeAt(doc, at, "the arrow's line");
+                    return self.debugComptimeAt(doc, t.offset, "the arrow's line");
                 },
             }
         }

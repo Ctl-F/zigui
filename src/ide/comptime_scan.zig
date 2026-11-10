@@ -177,6 +177,9 @@ pub const Target = struct {
     /// 1-based line of `fn main` / the `comptime` keyword.
     line: u32,
     kind: TargetKind,
+    /// Byte offset of the construct (inside it, so a lookup by offset finds it even when
+    /// the line starts with something else, as in `const T = comptime blk: {`).
+    offset: usize = 0,
 };
 
 /// The declarations written directly in a container (the file's root, a struct, an enum...).
@@ -396,7 +399,7 @@ pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
         const fp = ast.fullFnProto(&fb, ast.nodeData(d).node_and_node[0]) orelse continue;
         const name_tok = fp.name_token orelse continue;
         if (!std.mem.eql(u8, ast.tokenSlice(name_tok), "main")) continue;
-        try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(d))), .kind = .main });
+        try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(d))), .kind = .main, .offset = ast.tokenStart(ast.firstToken(d)) });
     }
     // `const table = blk: { ... };` at container level: evaluated at comptime without a keyword.
     {
@@ -408,7 +411,7 @@ pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
             const init_node = vd.ast.init_node.unwrap() orelse continue;
             const ft = ast.firstToken(init_node);
             if (ast.tokenTag(ft) == .identifier and ft + 1 < ast.tokens.len and ast.tokenTag(ft + 1) == .colon) {
-                try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(m))), .kind = .comptime_block });
+                try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(m))), .kind = .comptime_block, .offset = ast.tokenStart(ast.firstToken(init_node)) });
             }
         }
     }
@@ -421,7 +424,7 @@ pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
             const name_tok = fp.name_token orelse continue;
             if (std.mem.eql(u8, ast.tokenSlice(name_tok), "main")) continue; // has its own arrow
             if (!needsComptimeArgs(&ast, fp)) continue;
-            try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(n))), .kind = .comptime_fn });
+            try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(n))), .kind = .comptime_fn, .offset = ast.tokenStart(ast.firstToken(n)) });
             continue;
         }
         if (ast.nodeTag(n) != .@"comptime") continue;
@@ -429,7 +432,7 @@ pub fn runTargets(gpa: std.mem.Allocator, source: [:0]const u8) ![]Target {
             .block, .block_semicolon, .block_two, .block_two_semicolon => {},
             else => continue,
         }
-        try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(n))), .kind = .comptime_block });
+        try out.append(gpa, .{ .line = lineOf(source, ast.tokenStart(ast.firstToken(n))), .kind = .comptime_block, .offset = ast.tokenStart(ast.firstToken(n)) });
     }
     return out.toOwnedSlice(gpa);
 }

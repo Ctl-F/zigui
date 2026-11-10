@@ -1223,3 +1223,77 @@ test "comptime session for a container-level constant with a labeled-block initi
     s.continueRun();
     try pumpUntil(d, 30000, isTerminated);
 }
+
+test "comptime session through the IDE path: stepping into std.ArrayList from a comptime expression in main(init)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    try p.writeFile("src/main.zig",
+        \\const std = @import("std");
+        \\
+        \\const Foo = struct { payload: u32 };
+        \\
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const List = comptime blk: {
+        \\        _ = 10;
+        \\        const t = std.ArrayList(Foo);
+        \\        _ = 145;
+        \\        break :blk t;
+        \\    };
+        \\    var a: List = .empty;
+        \\    defer a.deinit(init.gpa);
+        \\}
+        \\
+    );
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    const d = try Debugger.create(testing.allocator, testing.io, &p, &env, .{});
+    defer d.destroy();
+    const ct = zigct.find(testing.allocator, testing.io, &env) orelse {
+        std.debug.print("zigct is not built: skipping (tools/zigct/build.sh)\n", .{});
+        return error.SkipZigTest;
+    };
+    testing.allocator.free(ct);
+    const lib = zigLibDir(testing.allocator, testing.io) orelse return error.SkipZigTest;
+    defer testing.allocator.free(lib);
+    const abs = try p.absPath(testing.allocator, "src/main.zig");
+    defer testing.allocator.free(abs);
+    const src = try p.readFile(testing.allocator, "src/main.zig", 1 << 16);
+    defer testing.allocator.free(src);
+    const srcz = try testing.allocator.dupeSentinel(u8, src, 0);
+    defer testing.allocator.free(srcz);
+    const targets = try comptime_scan.runTargets(testing.allocator, srcz);
+    defer testing.allocator.free(targets);
+    // The arrow's own offset finds the block even though the line starts with `const`.
+    var at: ?usize = null;
+    for (targets) |t| if (t.kind == .comptime_block) {
+        at = t.offset;
+    };
+    var b = (try comptime_scan.findBlock(testing.allocator, srcz, at orelse return error.TestUnexpectedResult)).?;
+    defer b.deinit();
+    d.session.setComptimeStd(true);
+    try d.startComptime(.{ .file = abs, .start_line = b.start_line, .end_line = b.end_line, .fn_path = b.fn_path, .zig_lib_dir = lib, .read_build = false });
+    try pumpUntil(d, 60000, isStopped);
+    const s = d.session;
+    if (s.state != .stopped) {
+        for (s.console.items) |l| std.debug.print("console: {s}\n", .{l});
+        return error.TestUnexpectedResult;
+    }
+    var seen = false;
+    var steps: u32 = 0;
+    while (steps < 4) : (steps += 1) {
+        const before = s.stop_count;
+        s.stepIn();
+        var tries: usize = 0;
+        while (tries < 30000 and !(s.state == .stopped and s.stop_count > before and s.frames.len > 0)) : (tries += 1) {
+            d.poll(@intCast(tries * 2));
+            pty_common.sleepMs(2);
+        }
+        if (s.state != .stopped or s.frames.len == 0) break;
+        if (std.mem.eql(u8, s.frames[0].name, "ArrayList")) seen = true;
+    }
+    try testing.expect(seen);
+    s.stop();
+}

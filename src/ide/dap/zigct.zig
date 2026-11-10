@@ -532,6 +532,10 @@ test "zigct: stepping into the standard library: a comptime declaration calling 
     try golden("stdstep");
 }
 
+test "zigct: stepping into std from a comptime expression inside a function with a runtime parameter" {
+    try golden("stdlocal");
+}
+
 test "zigct: std files are recognised by the compiler, not by a spelled path" {
     try golden("stdstep_nospelling");
 }

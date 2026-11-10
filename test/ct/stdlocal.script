@@ -1,0 +1,11 @@
+root stdlocal.zig
+std
+target stdlocal.zig 8 14
+entry
+run
+in
+in
+in
+out
+out
+continue
