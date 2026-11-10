@@ -477,6 +477,7 @@ pub const Debugger = struct {
             self.refuse("could not start zigct");
             return err;
         };
+        if (self.session.comptime_std) self.session.say("[stepping into the standard library is on (Debug > Comptime: Step into the Standard Library)]");
         try self.session.start(.{ .program = "", .raw_launch = launch });
     }
 

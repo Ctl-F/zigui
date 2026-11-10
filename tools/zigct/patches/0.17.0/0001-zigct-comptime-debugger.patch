@@ -390,7 +390,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1153 @@
+@@ -0,0 +1,1159 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -436,6 +436,8 @@
 +    file: []const u8 = "",
 +    base_line: u32 = 0,
 +    in_scope: bool = false,
++    /// The file is part of the standard library (under the compiler's lib directory, `std/`).
++    in_std: bool = false,
 +    resolved: bool = false,
 +    line: u32 = 0,
 +    col: u32 = 0,
@@ -548,14 +550,18 @@
 +        return;
 +    };
 +    f.file = fl.path.toAbsolute(&zcu.comp.dirs, gpa) catch @panic("OOM");
-+    f.in_scope = pathInScope(f.file);
++    f.in_std = fl.path.root == .zig_lib and (std.mem.startsWith(u8, fl.path.sub_path, "std/") or std.mem.eql(u8, fl.path.sub_path, "std"));
++    f.in_scope = pathInScope(f.file, f.in_std);
 +}
 +
 +/// Is `file` (absolute) a file whose statements are stops? The project's files, plus the standard
 +/// library when the user asked to step into it (the compiler's own cache never is).
-+fn pathInScope(file: []const u8) bool {
++fn pathInScope(file: []const u8, in_std: bool) bool {
 +    if (launch.cache_dir.len > 0 and std.mem.startsWith(u8, file, launch.cache_dir)) return false;
 +    if (source_root.len == 0 or std.mem.startsWith(u8, file, source_root)) return true;
++    // The compiler knows which files belong to the standard library (they are under its lib
++    // directory); comparing spelled paths could miss when the install is reached through a symlink.
++    if (include_std and in_std) return true;
 +    return include_std and std_root.len > 0 and std.mem.startsWith(u8, file, std_root);
 +}
 +
@@ -1412,7 +1418,7 @@
 +            // Step into the standard library (or not) from now on, frames already on the stack included.
 +            include_std = boolean(args, "includeStd") orelse include_std;
 +            for (frames.items) |*f| {
-+                if (f.resolved) f.in_scope = pathInScope(f.file);
++                if (f.resolved) f.in_scope = pathInScope(f.file, f.in_std);
 +            }
 +            respond(rs, cmd, true, .{ .includeStd = include_std }, null);
 +        } else if (eq(cmd, "zigct/typeInfo")) {

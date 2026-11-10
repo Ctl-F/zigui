@@ -248,11 +248,11 @@ const App = struct {
                     return self.comptimeCall(doc, at + 1);
                 },
                 .comptime_block => {
-                    // Put the caret at the keyword and debug the block around it.
+                    // The block that starts on the clicked line, wherever the caret is.
                     var at = ed.doc.lineStart(line);
                     while (at < text.len and (text[at] == ' ' or text[at] == '\t')) at += 1;
-                    ed.setCaret(at, false);
-                    return self.debugComptime();
+                    if (!self.comptimeGuard()) return;
+                    return self.debugComptimeAt(doc, at, "the arrow's line");
                 },
             }
         }
@@ -365,12 +365,19 @@ const App = struct {
     fn debugComptime(self: *App) void {
         if (!self.comptimeGuard()) return;
         const d = self.docs.active() orelse return self.refuseComptime("open a .zig file and put the cursor in a comptime block");
-        if (!std.mem.endsWith(u8, d.path, ".zig")) return self.refuseComptime("the cursor is not in a .zig file");
-        const ed = d.editor.core();
+        self.debugComptimeAt(d, d.editor.core().primaryHead(), "the cursor");
+    }
+
+    /// Debug the comptime block or container-level constant that contains `offset` of `d`
+    /// (the guard has passed). `where` names how the place was chosen, for messages.
+    fn debugComptimeAt(self: *App, d: *ide.documents.Doc, offset: usize, where: []const u8) void {
+        if (!std.mem.endsWith(u8, d.path, ".zig")) return self.refuseComptime("this is not a .zig file");
         const src = self.docSource(d) orelse return;
         defer self.gpa.free(src);
-        var b = (ide.comptime_scan.findBlock(self.gpa, src, ed.primaryHead()) catch null) orelse
-            return self.refuseComptime("the cursor is not inside a comptime block or a container-level constant (or the file has syntax errors); to run a function with arguments use Ctrl+Shift+F7");
+        var b = (ide.comptime_scan.findBlock(self.gpa, src, offset) catch null) orelse {
+            var buf: [300]u8 = undefined;
+            return self.refuseComptime(std.fmt.bufPrint(&buf, "{s} is not inside a comptime block or a container-level constant (or the file has syntax errors); to run a function with arguments use Ctrl+Shift+F7", .{where}) catch "not inside a comptime block");
+        };
         defer b.deinit();
         if (b.problem.len > 0) return self.refuseComptime(b.problem);
         const abs = self.docAbs(d.path) orelse return;

@@ -1,0 +1,12 @@
+root stdstep_nospelling.zig
+std
+stdroot /nonexistent/spelling/std
+target stdstep_nospelling.zig 3 5
+entry
+run
+in
+in
+in
+out
+out
+continue

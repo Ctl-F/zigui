@@ -193,7 +193,7 @@ pub const DebugPanel = struct {
         };
         // A compile-time session is never to be taken for a runtime one.
         const old_note: []const u8 = if (s.zigct_outdated) " [zigct is older than this IDE: rebuild it]" else "";
-        const text = if (s.isComptime() and s.state != .idle) (std.fmt.bufPrint(&buf2, "Compile-time debug (zigct): {s}{s}", .{ text0, old_note }) catch text0) else text0;
+        const text = if (s.isComptime() and s.state != .idle) (std.fmt.bufPrint(&buf2, "Compile-time debug (zigct{s}): {s}{s}", .{ if (s.comptime_std) ", std on" else "", text0, old_note }) catch text0) else text0;
         self.status.setText(text) catch {};
     }
 

@@ -220,6 +220,7 @@ pub const Driver = struct {
 ///     errors               stop when a compile error is raised
 ///     logs                 stop at every @compileLog
 ///     std                  stops also in the standard library
+///     stdroot PATH         tell zigct a wrong place for it (it must find std files without)
 ///     test                 analyze like `zig test` (for blocks inside `test` declarations)
 ///     expand N             show the children of the top frame's locals, N levels deep
 ///     compiler             also show the "Compiler" scope (branch counts)
@@ -241,6 +242,7 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
     var logs = false;
     var test_mode = false;
     var include_std = false;
+    var std_root_override: ?[]const u8 = null;
     var opts: TranscriptOptions = .{};
     var breaks: std.ArrayListUnmanaged(struct { file: []const u8, line: u32, cond: []const u8 }) = .empty;
     defer breaks.deinit(gpa);
@@ -264,6 +266,10 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             test_mode = true;
         } else if (std.mem.eql(u8, verb, "std")) {
             include_std = true;
+        } else if (std.mem.eql(u8, verb, "stdroot")) {
+            // A path that is not where the standard library is spelled: the compiler must know
+            // for itself which files are the standard library (an install reached through a symlink).
+            std_root_override = it.next().?;
         } else if (std.mem.eql(u8, verb, "expand")) {
             opts.expand = try std.fmt.parseInt(u32, it.next().?, 10);
         } else if (std.mem.eql(u8, verb, "compiler")) {
@@ -300,7 +306,7 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
                 .stopOnEntry = entry,
                 .testMode = test_mode,
                 .includeStd = include_std,
-                .stdRoot = std_lib_dir,
+                .stdRoot = std_root_override orelse std_lib_dir,
                 .target = if (target) |t| .{ .file = tfile.?, .startLine = t.a, .endLine = t.b } else null,
             });
             for (breaks.items) |b| {
@@ -524,6 +530,10 @@ test "zigct: a generated struct type opens into its fields even before anything 
 
 test "zigct: stepping into the standard library: a comptime declaration calling std.ArrayList(u32)" {
     try golden("stdstep");
+}
+
+test "zigct: std files are recognised by the compiler, not by a spelled path" {
+    try golden("stdstep_nospelling");
 }
 
 test "zigct: stop at a compile error before the stack unwinds" {
