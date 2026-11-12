@@ -150,6 +150,8 @@ const App = struct {
     call_end: u32 = 0,
     last_call_path: ?[]u8 = null,
     last_call_args: ?[]u8 = null,
+    stats_dock_panel: *zigui.dock.Panel = undefined,
+    statsp: *ide.StatsPanel = undefined,
     types_dock_panel: *zigui.dock.Panel = undefined,
     debug_dock_panel: *zigui.dock.Panel = undefined,
     /// Start the debugger when the build that is running succeeds.
@@ -378,6 +380,9 @@ const App = struct {
             var buf: [300]u8 = undefined;
             return self.refuseComptime(std.fmt.bufPrint(&buf, "{s} is not inside a comptime block or a container-level constant (or the file has syntax errors); to run a function with arguments use Ctrl+Shift+F7", .{where}) catch "not inside a comptime block");
         };
+        
+        
+        
         defer b.deinit();
         if (b.problem.len > 0) return self.refuseComptime(b.problem);
         const abs = self.docAbs(d.path) orelse return;
@@ -868,6 +873,9 @@ const App = struct {
             self.showPanel(self.debug_dock_panel);
         } else if (eq(u8, name, "view.types")) {
             self.showPanel(self.types_dock_panel);
+        } else if (eq(u8, name, "view.stats")) {
+            self.showPanel(self.stats_dock_panel);
+            self.statsp.start();
         } else if (eq(u8, name, "view.tests")) {
             self.showPanel(self.tests_panel);
             self.testp.refresh();
@@ -1251,10 +1259,23 @@ fn clipSet(_: ?*anyopaque, text: []const u8) void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const gpa = init.gpa;
+    // Everything allocates through this wrapper, so the Performance panel can show heap use.
+    var counting = ide.stats.CountingAllocator.init(init.gpa);
+    const gpa = counting.allocator();
+    var frame_stats: ide.stats.FrameStats = .{};
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const dir_arg: []const u8 = if (args.len > 1) args[1] else ".";
+
+    _ = comptime blk: {
+        const _a = struct { payload: u32 };
+        const _lst = std.ArrayList(_a);
+        const _b: _lst = .empty;
+            
+        _ = _b;
+            
+        break :blk false;
+    };
 
     const reopen = try ide.relaunch.openFilesFrom(init.arena.allocator(), if (args.len > 2) args[2..] else &.{});
     var project = ide.Project.open(gpa, io, dir_arg) catch |err| {
@@ -1517,6 +1538,11 @@ pub fn main(init: std.process.Init) !void {
     defer app.typesp.destroy();
     try dock.dockTab(types_panel, output_panel);
     app.dbg.session.on_custom = ide.dap_session.CustomHook.bind(app.typesp, ide.TypesPanel.onCustom);
+    const stats_panel = try dock.addPanel("Performance");
+    app.stats_dock_panel = stats_panel;
+    app.statsp = try ide.StatsPanel.create(&ui, stats_panel.content, io, app.docs, .{ .counting = &counting, .frames = &frame_stats, .dock = dock, .panel = stats_panel });
+    defer app.statsp.destroy();
+    try dock.dockTab(stats_panel, output_panel);
     dock.activatePanel(output_panel);
     app.dbg.on_change = ide.dap_session.ChangeHook.bind(&app, App.debugChanged);
     app.docs.on_gutter = .{ .ctx = &app, .call = App.gutterThunk };
@@ -1606,6 +1632,7 @@ pub fn main(init: std.process.Init) !void {
         .{ "debug.remove_breakpoints", "Remove All Breakpoints" },
         .{ "view.debug", "Debug" },
         .{ "view.types", "Types (comptime debugging)" },
+        .{ "view.stats", "Performance (memory and frame times)" },
         .{ "ide.test", "Run Tests" },
         .{ "ide.build_restart", "Build and Restart the IDE" },
         .{ "ide.restart", "Restart the IDE" },
@@ -1676,6 +1703,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Tests", .command = "view.tests" },
         .{ .label = "Output", .command = "view.output" },
         .{ .label = "Terminal", .command = "view.terminal" },
+        .{ .label = "Performance", .command = "view.stats" },
         .{ .separator = true },
         .{ .label = "UI Designer Panels", .command = "view.designer" },
         .{ .separator = true },
@@ -1757,6 +1785,7 @@ pub fn main(init: std.process.Init) !void {
     var running = true;
     defer app.saveSession();
     while (running and !app.quit) {
+        const frame_t0 = sdl.ticksNs();
         _ = ui.tick(sdl.ticks());
         app.poll();
         ui.update();
@@ -1774,6 +1803,7 @@ pub fn main(init: std.process.Init) !void {
             try ui.renderFrame(backend, &list, .{ .pixel_w = px.w, .pixel_h = px.h, .scale = scale, .clear = zigui.Color.black });
             force = false;
             last_frame_ms = sdl.ticks();
+            frame_stats.record(sdl.ticksNs() - frame_t0);
         }
         ui.endFrame();
 

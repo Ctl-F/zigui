@@ -480,6 +480,12 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   Editor gutter marks plus an `exec_line` decoration; invisible `tracker`
   decorations keep breakpoints on their code lines. F5 debugs, Ctrl+F5 runs.
   Zig's self-hosted backend has no locals under lldb: build with `use_llvm`.
+- Performance panel (`ide/stats.zig`, `ide/stats_panel.zig`): the IDE's `main` allocates through a
+  `CountingAllocator` (live/peak/allocations, atomic, all threads), draws record their cost in
+  `FrameStats` (last 120 frames: average, p95, max), and per-buffer heap is an estimate from
+  capacities (`Editor.heapBytes`: text, indexes, change log, undo history); resident memory is
+  `/proc/self/statm` (Linux; procfs needs a positional read, whole-file reads see size 0). The
+  panel refreshes on a timer only while its tab is showing (`Dock.isShowing`).
 - Comptime debugger (`tools/zigct`, `ide/dap/zigct.zig`): `zigct` is the Zig 0.17.0
   compiler built from the official tarball plus a patch (`build.sh` downloads, verifies
   the sha256, patches, builds; nothing is vendored). The compiler thread serves DAP

@@ -149,6 +149,20 @@ pub const PieceTable = struct {
 
     // ---- sizes ----------------------------------------------------------------
 
+    /// Bytes this table holds on the heap (an estimate from capacities). A mapped original
+    /// is not heap: see `mappedBytes`.
+    pub fn heapBytes(self: *const PieceTable) usize {
+        var n: usize = if (self.original_owned) self.original.len else 0;
+        n += self.original_nl.capacity * @sizeOf(usize) + self.add.capacity + self.add_nl.capacity * @sizeOf(usize);
+        n += self.nodes.capacity * @sizeOf(Node) + self.free_list.capacity * @sizeOf(u32);
+        return n;
+    }
+
+    /// Bytes of the original text that are borrowed (a memory-mapped file), not heap.
+    pub fn mappedBytes(self: *const PieceTable) usize {
+        return if (self.original_owned) 0 else self.original.len;
+    }
+
     pub fn len(self: *const PieceTable) usize {
         return self.subLen(self.root);
     }

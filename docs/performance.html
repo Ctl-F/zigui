@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Performance panel - zigui</title><link rel="stylesheet" href="style.css"></head>
+<body data-root=""><nav id="nav"></nav><main>
+<h1>Performance panel</h1>
+<p><b>View &gt; Performance</b> (or the command palette) shows what the IDE costs: memory and frame times. It refreshes twice a second while it is the visible tab, and stops (no timer, no wake-ups) when another tab is in front.</p>
+<h2>What it shows</h2>
+<ul>
+<li><b>Process memory (resident)</b>: what the operating system says the process occupies (Linux: <code>/proc/self/statm</code>; elsewhere &ldquo;not available&rdquo;). It includes memory-mapped files, the font atlas, and the allocator's own overhead.</li>
+<li><b>IDE heap</b>: bytes in use, the peak, and the number of allocations so far, counted by a wrapper (<code>ide/stats.zig</code> <code>CountingAllocator</code>) around the allocator the IDE's <code>main</code> hands to everything. It sees every thread.</li>
+<li><b>Frame time</b>: the time to update, lay out, paint and present a frame (not the wait for the next event): the last frame, the average, the 95th percentile and the maximum of the last 120, the worst ever, and how many frames were drawn. The IDE only draws when something changed, so this is the cost of a frame, not a frame rate.</li>
+<li><b>Open buffers</b>: per text buffer, largest first, its heap size and its text size and line count. A buffer's heap size is an estimate from container capacities: the text, the line indexes, the change log and the undo/redo history (<code>Editor.heapBytes</code>). Syntax highlighting, folds and decorations are not counted per buffer (they are in the heap total). A file opened memory-mapped (large files, read-only) is marked and counted apart: it is the page cache, not heap.</li>
+</ul>
+<h2>Using it in your own program</h2>
+<pre><code>var counting = ide.stats.CountingAllocator.init(init.gpa);
+const gpa = counting.allocator();               // use this everywhere
+var frames: ide.stats.FrameStats = .{};
+// each loop iteration that drew a frame:
+frames.record(sdl.ticksNs() - frame_start);
+const sp = try ide.StatsPanel.create(&amp;ui, parent, io, docs, .{ .counting = &amp;counting, .frames = &amp;frames, .dock = dock, .panel = panel });
+sp.start();   // when shown</code></pre>
+<p>Every piece is optional: leave <code>counting</code> or <code>frames</code> out and that line says it is not measured. <code>Dock.isShowing(panel)</code> (new) says whether a panel is on screen.</p>
+<h2>Limits</h2>
+<p>Resident memory is Linux-only for now. The counting wrapper adds a few relaxed atomic operations per allocation. Frame times come from one clock read before and after the frame, so they include time the OS spends elsewhere if the process is descheduled.</p>
+</main><script src="nav.js"></script></body></html>

@@ -493,6 +493,16 @@ pub const Dock = struct {
         if (g.tabs) |t| t.setActive(i);
     }
 
+    /// Is `panel` on screen now: floating, or the active tab of its group?
+    pub fn isShowing(self: *const Dock, panel: *const Panel) bool {
+        _ = self;
+        return switch (panel.state) {
+            .hidden => false,
+            .floating => true,
+            .docked => if (panel.group) |g| g.active < g.panels.items.len and g.panels.items[g.active] == panel else false,
+        };
+    }
+
     /// What the user's close gesture does: ask `close_hook`, else hide the panel.
     pub fn requestClose(self: *Dock, panel: *Panel) void {
         if (self.close_hook) |h| {

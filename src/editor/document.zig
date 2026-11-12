@@ -106,6 +106,11 @@ pub const Document = struct {
         self.* = undefined;
     }
 
+    /// Heap bytes of the text, its indexes and the change log (an estimate from capacities).
+    pub fn heapBytes(self: *const Document) usize {
+        return self.table.heapBytes() + self.changes.capacity * @sizeOf(Change) + self.scratch.capacity;
+    }
+
     pub fn len(self: *const Document) usize {
         return self.table.len();
     }

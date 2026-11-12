@@ -74,6 +74,21 @@ pub const Editor = struct {
     tab_width: usize = 4,
     auto_indent: bool = true,
 
+    /// Heap bytes of the document plus the undo/redo history (an estimate from capacities).
+    pub fn heapBytes(self: *const Editor) usize {
+        return self.doc.heapBytes() + historyBytes(self.undo_stack.items) + historyBytes(self.redo_stack.items) +
+            (self.undo_stack.capacity + self.redo_stack.capacity) * @sizeOf(Entry);
+    }
+
+    fn historyBytes(entries: []const Entry) usize {
+        var n: usize = 0;
+        for (entries) |e| {
+            n += e.commands.capacity * @sizeOf(Command) + (e.before.len + e.after.len) * @sizeOf(Selection);
+            for (e.commands.items) |c| n += c.text.len;
+        }
+        return n;
+    }
+
     pub fn init(gpa: std.mem.Allocator) Editor {
         return fromDocument(gpa, Document.init(gpa));
     }
