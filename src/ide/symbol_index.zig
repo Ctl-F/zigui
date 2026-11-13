@@ -201,6 +201,7 @@ pub const SymbolIndex = struct {
             var plan_arena = std.heap.ArenaAllocator.init(self.gpa);
             defer plan_arena.deinit();
             var found: std.ArrayListUnmanaged(Root) = .empty;
+            defer found.deinit(self.gpa); // the planner appends with `gpa`; the labels live in `plan_arena`
             pl.plan(pl.ctx, self.gpa, plan_arena.allocator(), self.project.io, &found);
             for (found.items) |r| self.scanRoot(&b, r);
             // Keep the list (the module explorer shows it), copied out of the plan's arena.
@@ -602,4 +603,21 @@ test "a second root lists only pub declarations of .zig files, with absolute pat
 test "system macros that every translated header carries are recognised, the header's own names are not" {
     for ([_][]const u8{ "INT8_MAX", "UINT_FAST16_MIN", "INTPTR_MAX", "PRId64", "SCNu32", "SIZE_MAX", "FLT_EPSILON", "linux" }) |n| try testing.expect(isSystemMacro(n));
     for ([_][]const u8{ "INTERVAL_MS", "PRIORITY_HIGH", "SDL_INIT_VIDEO", "API_VERSION", "INTENT" }) |n| try testing.expect(!isSystemMacro(n));
+}
+
+test "a planner that fills the roots list with the index's allocator does not leak it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var p = try project_mod.testProject(&tmp);
+    defer p.close();
+    const fake = struct {
+        fn plan(_: ?*anyopaque, gpa: std.mem.Allocator, arena: std.mem.Allocator, _: std.Io, out: *std.ArrayListUnmanaged(Root)) void {
+            for (0..3) |i| out.append(gpa, .{ .label = std.fmt.allocPrint(arena, "dep/{d}", .{i}) catch return, .dir = "/nonexistent/dir", .origin = .dependency }) catch return;
+        }
+    };
+    const idx = try SymbolIndex.startModules(testing.allocator, &p, .{ .plan = fake.plan }, null);
+    defer idx.destroy();
+    try waitDone(idx);
+    try testing.expectEqual(@as(usize, 3), idx.roots().len);
 }

@@ -480,6 +480,10 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   Editor gutter marks plus an `exec_line` decoration; invisible `tracker`
   decorations keep breakpoints on their code lines. F5 debugs, Ctrl+F5 runs.
   Zig's self-hosted backend has no locals under lldb: build with `use_llvm`.
+- Leak hunting: `ZIGUI_LEAK_TRACE=1` swaps in a `SafeAllocator` with 24 recorded frames per allocation
+  (the default report has none in most builds); `ZIGUI_STATS_LOG=MS` logs heap/resident memory from the
+  real loop; scripts have `stats LABEL`. `SymbolIndex.run` freed everything but the planner's roots list
+  (168 bytes per index run); a planner test with the leak-checking allocator now guards it.
 - Performance panel (`ide/stats.zig`, `ide/stats_panel.zig`): the IDE's `main` allocates through a
   `CountingAllocator` (live/peak/allocations, atomic, all threads), draws record their cost in
   `FrameStats` (last 120 frames: average, p95, max), and per-buffer heap is an estimate from

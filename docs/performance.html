@@ -17,8 +17,14 @@ var frames: ide.stats.FrameStats = .{};
 // each loop iteration that drew a frame:
 frames.record(sdl.ticksNs() - frame_start);
 const sp = try ide.StatsPanel.create(&amp;ui, parent, io, docs, .{ .counting = &amp;counting, .frames = &amp;frames, .dock = dock, .panel = panel });
-sp.start();   // when shown</code></pre>
+sp.poll();    // every loop iteration: starts the refresh whenever the panel is on screen</code></pre>
 <p>Every piece is optional: leave <code>counting</code> or <code>frames</code> out and that line says it is not measured. <code>Dock.isShowing(panel)</code> (new) says whether a panel is on screen.</p>
+<h2>Hunting a leak</h2>
+<ul>
+<li><code>ZIGUI_LEAK_TRACE=1</code> runs the IDE on an allocator that records 24 stack frames per allocation, so the report printed at exit (anything never freed) says where each leak was allocated. Without it the report in most builds has no stack.</li>
+<li><code>ZIGUI_STATS_LOG=60000</code> logs heap in use, peak, allocation count and resident memory every 60 s, from the real event loop, so a normally idle IDE can be watched for hours. Compare the two kinds of number: heap flat but resident growing means the memory is not in the Zig heap (the graphics stack, the C library's own caches, per-thread allocator pages), not a leak in IDE code.</li>
+<li>Scripted runs (<code>ZIGUI_SCRIPT</code>) have a <code>stats LABEL</code> step that logs the same line.</li>
+</ul>
 <h2>Limits</h2>
 <p>Resident memory is Linux-only for now. The counting wrapper adds a few relaxed atomic operations per allocation. Frame times come from one clock read before and after the frame, so they include time the OS spends elsewhere if the process is descheduled.</p>
 </main><script src="nav.js"></script></body></html>

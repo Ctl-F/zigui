@@ -3,7 +3,7 @@
 //!
 //!     const sp = try StatsPanel.create(&ui, parent, io, docs, .{ .counting = &counting, .frames = &frames, .dock = dock, .panel = stats_dock_panel });
 //!     defer sp.destroy();
-//!     sp.start();          // when the panel is shown; it refreshes twice a second, only while on screen
+//!     sp.poll();           // every loop iteration; it refreshes twice a second, only while on screen
 //!
 //! The numbers come from `stats.zig`. A buffer's size is an estimate from container capacities:
 //! its text and line indexes, the change log, and the undo/redo history. A memory-mapped file
@@ -82,7 +82,19 @@ pub const StatsPanel = struct {
         self.gpa.destroy(self);
     }
 
-    /// Begin the periodic refresh (call when the panel is shown; harmless if already running).
+    fn showing(self: *const StatsPanel) bool {
+        const d = self.opts.dock orelse return true;
+        const p = self.opts.panel orelse return true;
+        return d.isShowing(p);
+    }
+
+    /// Call every loop iteration: starts the refresh when the panel is on screen (however it got
+    /// there: a command, a click on its tab, a restored layout) and does nothing while it is not.
+    pub fn poll(self: *StatsPanel) void {
+        if (self.timer == null and self.showing()) self.start();
+    }
+
+    /// Begin the periodic refresh (harmless if already running).
     pub fn start(self: *StatsPanel) void {
         self.refresh();
         if (self.timer != null) return;
@@ -92,7 +104,7 @@ pub const StatsPanel = struct {
     fn onTimer(self: *StatsPanel, _: *event.Event) void {
         self.timer = null;
         // Not on screen: stop (and cost nothing, not even a wake-up) until shown again.
-        if (self.opts.dock) |d| if (self.opts.panel) |p| if (!d.isShowing(p)) return;
+        if (!self.showing()) return;
         self.refresh();
         self.timer = self.ui.setTimer(self.opts.refresh_ms, event.Callback.bind(self, onTimer)) catch null;
     }

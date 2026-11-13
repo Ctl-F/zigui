@@ -152,6 +152,8 @@ const App = struct {
     last_call_args: ?[]u8 = null,
     stats_dock_panel: *zigui.dock.Panel = undefined,
     statsp: *ide.StatsPanel = undefined,
+    counting: *ide.stats.CountingAllocator = undefined,
+    stats_log_ms: u64 = 0,
     types_dock_panel: *zigui.dock.Panel = undefined,
     debug_dock_panel: *zigui.dock.Panel = undefined,
     /// Start the debugger when the build that is running succeeds.
@@ -702,6 +704,19 @@ const App = struct {
         self.launchOn(made);
     }
 
+    /// ZIGUI_STATS_LOG=MS: log heap and resident memory every MS milliseconds (a timer in the real
+    /// loop, so it watches a normally idle IDE; the first line is the baseline).
+    fn onStatsLog(self: *App, _: *zigui.Event) void {
+        var a: [32]u8 = undefined;
+        var b: [32]u8 = undefined;
+        var c2: [32]u8 = undefined;
+        std.log.info("stats: heap live {s}, peak {s}, allocs {d}, resident {s}", .{
+            ide.stats.fmtBytes(&a, self.counting.live.load(.monotonic)), ide.stats.fmtBytes(&b, self.counting.peak.load(.monotonic)),
+            self.counting.allocs.load(.monotonic), ide.stats.fmtBytes(&c2, ide.stats.residentBytes(self.io) orelse 0),
+        });
+        _ = self.ui.setTimer(self.stats_log_ms, zigui.event.Callback.bind(self, onStatsLog)) catch {};
+    }
+
     /// Check marks on the Debug menu's on/off settings, from the debug session's flags.
     fn syncMenuChecks(self: *App) void {
         if (!self.debug_ready) return;
@@ -1177,6 +1192,15 @@ fn runCommand(app: *App, ui: *Ui, cmd: []const u8) void {
             col = nums[0];
         }
         app.openAt(path, line, col);
+    } else if (std.mem.eql(u8, verb, "stats")) {
+        // `stats LABEL`: log heap and resident memory (for watching growth in a long idle run).
+        var a: [32]u8 = undefined;
+        var b: [32]u8 = undefined;
+        var c2: [32]u8 = undefined;
+        std.log.info("stats {s}: heap live {s}, peak {s}, allocs {d}, resident {s}", .{
+            rest, ide.stats.fmtBytes(&a, app.counting.live.load(.monotonic)), ide.stats.fmtBytes(&b, app.counting.peak.load(.monotonic)),
+            app.counting.allocs.load(.monotonic), ide.stats.fmtBytes(&c2, ide.stats.residentBytes(app.io) orelse 0),
+        });
     } else if (std.mem.eql(u8, verb, "cmd")) {
         _ = ui.invokeCommand(rest);
     } else if (std.mem.eql(u8, verb, "ask")) {
@@ -1260,9 +1284,17 @@ fn clipSet(_: ?*anyopaque, text: []const u8) void {
 
 pub fn main(init: std.process.Init) !void {
     // Everything allocates through this wrapper, so the Performance panel can show heap use.
-    var counting = ide.stats.CountingAllocator.init(init.gpa);
+    // ZIGUI_LEAK_TRACE=1: allocate from a SafeAllocator that records 24 frames per allocation, so the
+    // report at exit (it prints what was never freed) says where each leak was allocated.
+    const leak_trace = init.environ_map.get("ZIGUI_LEAK_TRACE") != null;
+    var traced: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{ .stack_trace_frames = 24 });
+    defer if (leak_trace) {
+        _ = traced.deinit();
+    };
+    var counting = ide.stats.CountingAllocator.init(if (leak_trace) traced.allocator() else init.gpa);
     const gpa = counting.allocator();
     var frame_stats: ide.stats.FrameStats = .{};
+    // (App.counting is set once `app` exists, below.)
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const dir_arg: []const u8 = if (args.len > 1) args[1] else ".";
@@ -1318,7 +1350,7 @@ pub fn main(init: std.process.Init) !void {
     ui.clipboard = .{ .get = clipGet, .set = clipSet };
 
     const scripted = init.environ_map.get("ZIGUI_SCREENSHOT") != null;
-    var app: App = .{ .dry_restart = scripted, .session_enabled = !scripted or init.environ_map.get("ZIGUI_SESSION") != null, .gpa = gpa, .io = io, .ui = &ui, .project = &project, .dock = undefined };
+    var app: App = .{ .counting = &counting, .dry_restart = scripted, .session_enabled = !scripted or init.environ_map.get("ZIGUI_SESSION") != null, .gpa = gpa, .io = io, .ui = &ui, .project = &project, .dock = undefined };
     defer if (app.cond_file) |f| gpa.free(f);
     defer {
         for ([_]?[]u8{ app.call_file, app.call_path, app.last_call_path, app.last_call_args }) |x| if (x) |b| gpa.free(b);
@@ -1748,6 +1780,10 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Build and Restart the IDE", .command = "ide.build_restart" },
     }, null);
 
+    if (init.environ_map.get("ZIGUI_STATS_LOG")) |v| {
+        app.stats_log_ms = std.fmt.parseInt(u64, v, 10) catch 0;
+        if (app.stats_log_ms > 0) _ = ui.setTimer(1000, zigui.event.Callback.bind(&app, App.onStatsLog)) catch {};
+    }
     app.syncMenuChecks();
     app.default_layout = try dock.saveLayout(gpa);
     var restored = false;
@@ -1788,6 +1824,7 @@ pub fn main(init: std.process.Init) !void {
         const frame_t0 = sdl.ticksNs();
         _ = ui.tick(sdl.ticks());
         app.poll();
+        app.statsp.poll();
         ui.update();
         app.driftBreakpoints(); // the editors have moved their markers now
         if (force or ui.isDirty()) {
