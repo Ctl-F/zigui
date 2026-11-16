@@ -74,6 +74,8 @@ pub const Driver = struct {
     stop_reason: [64]u8 = undefined,
     stop_reason_len: usize = 0,
     stop_text: ?[]u8 = null,
+    /// Query mode: base name of the file whose declarations the transcript lists as dependencies.
+    query_root: []const u8 = "",
     terminated: bool = false,
     adapter_exited: bool = false,
     exit_rounds: u32 = 0,
@@ -130,6 +132,8 @@ pub const Driver = struct {
             const t = std.mem.trimEnd(u8, client_mod.strOf(if (body == .object) body.object.get("output") else null) orelse "", "\n");
             const line = std.fmt.allocPrint(self.gpa, "  output: {s}\n", .{t}) catch return;
             self.news.append(self.gpa, line) catch self.gpa.free(line);
+        } else if (std.mem.eql(u8, name, "zigct/deps") and body == .object) {
+            self.noteDeps(body.object);
         } else if (std.mem.eql(u8, name, "zigct/fact") and body == .object) {
             self.noteFact(body.object);
         } else if (std.mem.eql(u8, name, "zigct/typeEvent") and body == .object) {
@@ -159,13 +163,43 @@ pub const Driver = struct {
         }
     }
 
+    /// What a probe's evaluation depended on: the named declarations of the probed file, and how many entries elsewhere.
+    fn noteDeps(self: *Driver, o: std.json.ObjectMap) void {
+        var names: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer names.deinit(self.gpa);
+        var elsewhere: usize = 0;
+        for (client_mod.arrayOf(o.get("deps"))) |dep| {
+            if (dep != .object) continue;
+            const file = client_mod.strOf(dep.object.get("file")) orelse "";
+            const nm = client_mod.strOf(dep.object.get("name")) orelse "";
+            const kind = client_mod.strOf(dep.object.get("kind")) orelse "";
+            if (std.mem.eql(u8, std.fs.path.basename(file), self.query_root) and nm.len > 0 and std.mem.eql(u8, kind, "src_hash")) {
+                names.append(self.gpa, nm) catch return;
+            } else elsewhere += 1;
+        }
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lt(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.lt);
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
+        defer buf.deinit(self.gpa);
+        buf.print(self.gpa, "deps {d}:", .{client_mod.intOf(o.get("probe")) orelse -1}) catch return;
+        for (names.items) |n| buf.print(self.gpa, " {s}", .{n}) catch return;
+        buf.print(self.gpa, " (+{d} elsewhere)\n", .{elsewhere}) catch return;
+        const line = self.gpa.dupe(u8, buf.items) catch return;
+        self.news.append(self.gpa, line) catch self.gpa.free(line);
+    }
+
     /// A query-mode fact, as a few readable lines (paths by base name: the golden must not depend on the machine).
     fn noteFact(self: *Driver, o: std.json.ObjectMap) void {
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.gpa);
         const kind = client_mod.strOf(o.get("kind")) orelse "?";
         buf.print(self.gpa, "fact {d} {s}", .{ client_mod.intOf(o.get("probe")) orelse -1, kind }) catch return;
-        if (std.mem.eql(u8, kind, "value")) {
+        if (std.mem.eql(u8, kind, "error")) {
+            buf.print(self.gpa, " {s}\n", .{client_mod.strOf(o.get("message")) orelse "?"}) catch return;
+        } else if (std.mem.eql(u8, kind, "value")) {
             buf.print(self.gpa, " {s} = {s}\n", .{ client_mod.strOf(o.get("type")) orelse "?", client_mod.strOf(o.get("text")) orelse "?" }) catch return;
         } else if (std.mem.eql(u8, kind, "type")) {
             buf.print(self.gpa, " {s} {s}", .{ client_mod.strOf(o.get("typeKind")) orelse "?", client_mod.strOf(o.get("name")) orelse "?" }) catch return;
@@ -341,7 +375,7 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             const root_abs = try std.fs.path.join(gpa, &.{ dir, root });
             defer gpa.free(root_abs);
             if (probes.items.len > 0) {
-                try runQuery(gpa, d, zig_lib, root_abs, cache, probes.items);
+                try runQuery(gpa, io, d, zig_lib, root_abs, cache, probes.items);
                 try d.waitStop();
                 try transcript(gpa, d, dir, opts, &out);
                 continue;
@@ -392,15 +426,18 @@ pub fn probeText(gpa: std.mem.Allocator, exprs: []const []const u8) ![]u8 {
     return text.toOwnedSlice(gpa);
 }
 
-fn runQuery(gpa: std.mem.Allocator, d: *Driver, zig_lib: []const u8, root_abs: []const u8, cache: []const u8, exprs: []const []const u8) !void {
+fn runQuery(gpa: std.mem.Allocator, io: std.Io, d: *Driver, zig_lib: []const u8, root_abs: []const u8, cache: []const u8, exprs: []const []const u8) !void {
     const text = try probeText(gpa, exprs);
     defer gpa.free(text);
+    d.query_root = std.fs.path.basename(root_abs);
+    const root_src = try std.Io.Dir.cwd().readFileAlloc(io, root_abs, gpa, .limited(1 << 20));
+    defer gpa.free(root_src);
     _ = try d.call("initialize", .{ .adapterID = "zigui-test" });
     _ = try d.call("launch", .{
         .zigArgs = [_][]const u8{ root_abs, "--zig-lib-dir", zig_lib },
         .cacheDir = cache,
         .query = true,
-        .inject = .{ .file = root_abs, .text = text },
+        .inject = .{ .file = root_abs, .text = text, .firstLine = std.mem.count(u8, root_src, "\n") },
     });
     d.stopped = false;
     _ = try d.call("configurationDone", .{});
@@ -593,6 +630,10 @@ test "zigct: conditional breakpoints (comparisons of locals and fields, and/or/n
 
 test "zigct: query mode answers declarations with facts and never pauses" {
     try golden("query");
+}
+
+test "zigct: a probe that fails reports its error and the other probes are still answered" {
+    try golden("query_errors");
 }
 
 test "zigct: types made with the reify builtins are reported and open like any struct" {

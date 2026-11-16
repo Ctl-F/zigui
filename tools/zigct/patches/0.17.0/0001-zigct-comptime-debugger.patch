@@ -169,7 +169,16 @@
      if (sema.branch_count > sema.branch_quota) {
          const msg = msg: {
              const msg = try sema.errMsg(
-@@ -35395,6 +35446,7 @@
+@@ -34529,6 +34580,8 @@
+ 
+ pub fn declareDependency(sema: *Sema, dependee: InternPool.Dependee) !void {
+     const pt = sema.pt;
++    // zigct: query mode records dependencies although the compiler is not incremental.
++    if (zct.enabled) zct.onDependency(sema.owner, dependee);
+     if (!pt.zcu.comp.config.incremental) return;
+ 
+     const gop = try sema.dependencies.getOrPut(sema.gpa, dependee);
+@@ -35395,6 +35448,7 @@
          else => |e| return e,
      };
  
@@ -177,7 +186,7 @@
      return .fromType(ty);
  }
  fn zirUnionDecl(
-@@ -35471,6 +35523,7 @@
+@@ -35471,6 +35525,7 @@
          else => |e| return e,
      };
  
@@ -185,7 +194,7 @@
      return .fromType(ty);
  }
  fn zirEnumDecl(
-@@ -35526,6 +35579,7 @@
+@@ -35526,6 +35581,7 @@
          else => |e| return e,
      };
  
@@ -193,7 +202,7 @@
      return .fromType(ty);
  }
  fn zirOpaqueDecl(
-@@ -35578,6 +35632,7 @@
+@@ -35578,6 +35634,7 @@
          else => |e| return e,
      };
  
@@ -329,6 +338,34 @@
  }
  
  /// Asserts that `struct_ty` is a non-packed non-tuple struct, and that `sema.owner` is that type.
+--- a/src/Zcu.zig
++++ b/src/Zcu.zig
+@@ -5,6 +5,7 @@
+ //! Each `Compilation` has exactly one or zero `Zcu`, depending on whether
+ //! there is or is not any zig source code, respectively.
+ const Zcu = @This();
++const zct_hook = @import("zct_hook.zig");
+ const builtin = @import("builtin");
+ 
+ const std = @import("std");
+@@ -1141,12 +1142,15 @@
+             return error.FileChanged;
+         }
+ 
+-        const source = try gpa.allocSentinel(u8, @intCast(file.stat.size), 0);
++        // zigct: the text injected when the file was first read (see `zct_hook.injectionFor`).
++        const extra: []const u8 = if (zct_hook.enabled) zct_hook.injectionFor(zcu.comp, file.path) else "";
++        const source = try gpa.allocSentinel(u8, @as(usize, @intCast(file.stat.size)) + extra.len, 0);
+         errdefer gpa.free(source);
+ 
+         var file_reader = f.reader(io, &.{});
+         file_reader.size = stat.size;
+-        file_reader.interface.readSliceAll(source) catch return file_reader.err.?;
++        file_reader.interface.readSliceAll(source[0..@intCast(file.stat.size)]) catch return file_reader.err.?;
++        @memcpy(source[@intCast(file.stat.size)..], extra);
+ 
+         file.source = source;
+         errdefer comptime unreachable; // don't error after populating `source`
 --- a/src/Zcu/PerThread.zig
 +++ b/src/Zcu/PerThread.zig
 @@ -33,6 +33,7 @@
@@ -406,7 +443,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1270 @@
+@@ -0,0 +1,1426 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -420,10 +457,13 @@
 +const Zcu = @import("Zcu.zig");
 +const Value = @import("Value.zig");
 +const Type = @import("Type.zig");
++const InternPool = @import("InternPool.zig");
++const AnalUnit = InternPool.AnalUnit;
++const Dependee = InternPool.Dependee;
 +
 +/// The version of this patch's protocol (the IDE asks for the level it needs: `zigct.required_level`).
 +/// 1: includeStd / zigct/setScope (stepping into the standard library).
-+/// 2: query mode (launch `query`: `zigct/fact` events for probe functions; injected text is part of the ZIR cache key).
++/// 2: query mode (launch `query`: `zigct/fact` + `zigct/deps` events for probe functions; injected text is part of the ZIR cache key and of re-read sources).
 +pub const level: u32 = 2;
 +
 +pub var enabled: bool = false;
@@ -464,6 +504,8 @@
 +    /// Query mode: this frame is a probe (`zct_probe_<id>`); its value is noted by `onVar`.
 +    probe_id: i64 = -1,
 +    probe_val: ?Value = null,
++    /// Query mode: the first compile error raised while this probe was running.
++    probe_err: ?[]const u8 = null,
 +};
 +
 +const BodyMark = struct { locals: usize, pushed_frame: bool };
@@ -714,6 +756,17 @@
 +
 +pub fn onError(sema: *Sema, msg: []const u8) void {
 +    _ = sema;
++    if (launch.query) {
++        // The innermost running probe owns the error (one probe's failure is not another's).
++        var i = frames.items.len;
++        while (i > 0) {
++            i -= 1;
++            const f = &frames.items[i];
++            if (f.probe_id < 0) continue;
++            if (f.probe_err == null) f.probe_err = gpa.dupe(u8, msg) catch null;
++            break;
++        }
++    }
 +    if (!dap) {
 +        std.debug.print("[zct] ERROR raised: {s}\n", .{msg});
 +        return;
@@ -863,6 +916,132 @@
 +    }, null);
 +}
 +
++// ---- query mode: dependencies ----
++
++/// Query mode records every dependency the compiler adds (who read what) so a fact can say which
++/// declarations, files and namespaces its evaluation depended on. The compiler's graph maps a
++/// dependee to its dependers only, so the edges are kept here, depender to dependees.
++var edges: std.AutoHashMapUnmanaged(u64, std.ArrayList(Dependee)) = .empty;
++
++fn unitKey(u: AnalUnit) u64 {
++    return @bitCast(u);
++}
++
++pub fn onDependency(depender: AnalUnit, dependee: Dependee) void {
++    if (!launch.query) return;
++    const gop = edges.getOrPut(gpa, unitKey(depender)) catch return;
++    if (!gop.found_existing) gop.value_ptr.* = .empty;
++    gop.value_ptr.append(gpa, dependee) catch {};
++}
++
++/// The analysis unit that a dependee is the result of (what to follow next), if any.
++fn unitOf(d: Dependee) ?AnalUnit {
++    return switch (d) {
++        .nav_val => |n| AnalUnit.wrap(.{ .nav_val = n }),
++        .nav_ty => |n| AnalUnit.wrap(.{ .nav_ty = n }),
++        .type_layout => |t| AnalUnit.wrap(.{ .type_layout = t }),
++        .struct_defaults => |t| AnalUnit.wrap(.{ .struct_defaults = t }),
++        .func_ies => |f| AnalUnit.wrap(.{ .func = f }),
++        else => null,
++    };
++}
++
++const DepOut = struct { kind: []const u8, file: []const u8, name: []const u8 = "", line: u32 = 0, inst: u32 = 0, hash: []const u8 = "" };
++
++fn depLeafKey(d: Dependee) ?u64 {
++    return switch (d) {
++        .src_hash => |t| (@as(u64, 1) << 56) | @intFromEnum(t),
++        .namespace => |t| (@as(u64, 2) << 56) | @intFromEnum(t),
++        .namespace_name => |k| (@as(u64, 3) << 56) | (@as(u64, @intFromEnum(k.namespace)) << 24) ^ @intFromEnum(k.name),
++        .source_file => |f| (@as(u64, 4) << 56) | @intFromEnum(f),
++        .embed_file => |f| (@as(u64, 5) << 56) | @intFromEnum(f),
++        else => null,
++    };
++}
++
++/// Everything `root` read, following the units it depended on: declarations (by source hash),
++/// namespaces, files. Strings are owned by the caller (`freeDeps`).
++fn collectDeps(zcu: *Zcu, root: AnalUnit, out: *std.ArrayList(DepOut)) void {
++    const ip = &zcu.intern_pool;
++    var seen_units: std.AutoHashMapUnmanaged(u64, void) = .empty;
++    defer seen_units.deinit(gpa);
++    var seen_leaves: std.AutoHashMapUnmanaged(u64, void) = .empty;
++    defer seen_leaves.deinit(gpa);
++    var work: std.ArrayList(AnalUnit) = .empty;
++    defer work.deinit(gpa);
++    work.append(gpa, root) catch return;
++    seen_units.put(gpa, unitKey(root), {}) catch return;
++    while (work.pop()) |u| {
++        const list = edges.get(unitKey(u)) orelse continue;
++        for (list.items) |d| {
++            if (unitOf(d)) |next| {
++                const g = seen_units.getOrPut(gpa, unitKey(next)) catch continue;
++                if (!g.found_existing) work.append(gpa, next) catch {};
++                continue;
++            }
++            const key = depLeafKey(d) orelse continue;
++            const g = seen_leaves.getOrPut(gpa, key) catch continue;
++            if (g.found_existing) continue;
++            if (out.items.len >= 20000) return;
++            switch (d) {
++                .src_hash, .namespace => |ti| {
++                    const full = ti.resolveFull(ip) orelse continue;
++                    const file = zcu.fileByIndex(full.file);
++                    const path = file.path.toAbsolute(&zcu.comp.dirs, gpa) catch continue;
++                    var name: []const u8 = "";
++                    var line: u32 = 0;
++                    var hash: []const u8 = "";
++                    if (file.zir) |z| {
++                        if (z.getAssociatedSrcHash(full.inst)) |h| hash = std.fmt.allocPrint(gpa, "{x}", .{h}) catch "";
++                        if (z.instructions.items(.tag)[@intFromEnum(full.inst)] == .declaration) {
++                            const decl = z.getDeclaration(full.inst);
++                            line = decl.src_line;
++                            name = gpa.dupe(u8, z.nullTerminatedString(decl.name)) catch "";
++                        }
++                    }
++                    // The probes' own functions and comptime blocks are scaffolding, not dependencies.
++                    if (std.mem.eql(u8, path, inject_file) and (line >= inject_first_line or std.mem.startsWith(u8, name, "zct_probe_"))) {
++                        gpa.free(path);
++                        if (name.len > 0) gpa.free(name);
++                        if (hash.len > 0) gpa.free(hash);
++                        continue;
++                    }
++                    out.append(gpa, .{ .kind = @tagName(d), .file = path, .name = name, .line = line, .inst = @intFromEnum(full.inst), .hash = hash }) catch {};
++                },
++                .namespace_name => |k| {
++                    const full = k.namespace.resolveFull(ip) orelse continue;
++                    const file = zcu.fileByIndex(full.file);
++                    const path = file.path.toAbsolute(&zcu.comp.dirs, gpa) catch continue;
++                    const nm = k.name.toSlice(ip);
++                    if (std.mem.eql(u8, path, inject_file) and std.mem.startsWith(u8, nm, "zct_")) {
++                        gpa.free(path);
++                        continue;
++                    }
++                    out.append(gpa, .{ .kind = "namespace_name", .file = path, .name = gpa.dupe(u8, nm) catch "" }) catch {};
++                },
++                .source_file => |fi| {
++                    const path = zcu.fileByIndex(fi).path.toAbsolute(&zcu.comp.dirs, gpa) catch continue;
++                    out.append(gpa, .{ .kind = "source_file", .file = path }) catch {};
++                },
++                .embed_file => |ei| {
++                    const path = ei.get(zcu).path.toAbsolute(&zcu.comp.dirs, gpa) catch continue;
++                    out.append(gpa, .{ .kind = "embed_file", .file = path }) catch {};
++                },
++                else => {},
++            }
++        }
++    }
++}
++
++fn freeDeps(out: *std.ArrayList(DepOut)) void {
++    for (out.items) |d| {
++        gpa.free(d.file);
++        if (d.name.len > 0) gpa.free(d.name);
++        if (d.hash.len > 0) gpa.free(d.hash);
++    }
++    out.deinit(gpa);
++}
++
 +// ---- query mode: facts ----
 +
 +/// A probe function ended: say what its value is. `kind` is "type" (with layout facts), "value"
@@ -871,6 +1050,17 @@
 +    const sema = f.sema;
 +    const zcu = sema.pt.zcu;
 +    const ip = &zcu.intern_pool;
++    defer if (f.probe_err) |e| gpa.free(e);
++    {
++        var deps: std.ArrayList(DepOut) = .empty;
++        defer freeDeps(&deps);
++        collectDeps(zcu, f.sema.owner, &deps);
++        event("zigct/deps", .{ .probe = f.probe_id, .deps = deps.items });
++    }
++    if (f.probe_err) |e| {
++        event("zigct/fact", .{ .probe = f.probe_id, .kind = "error", .message = e });
++        return;
++    }
 +    const val = f.probe_val orelse {
 +        event("zigct/fact", .{ .probe = f.probe_id, .kind = "unknown" });
 +        return;
@@ -956,7 +1146,7 @@
 +        .fields = out.items,
 +        .pubDecls = decls.items,
 +        .file = file_abs,
-+        .line = ty.typeDeclSrcLine(zcu) orelse 0,
++        .line = if (ty.typeDeclSrcLine(zcu)) |l| l + 1 else 0, // 1-based
 +    });
 +}
 +
@@ -1157,6 +1347,8 @@
 +/// directory of its own for such a run, since cached ZIR does not know about the text.
 +var inject_file: []const u8 = "";
 +var inject_text: []const u8 = "";
++/// The first line (0-based) of the injected text: what is on or after it is the probes' own scaffolding.
++var inject_first_line: u32 = std.math.maxInt(u32);
 +
 +pub fn injectionFor(comp: *@import("Compilation.zig"), path: @import("Compilation.zig").Path) []const u8 {
 +    if (inject_file.len == 0) return "";
@@ -1584,6 +1776,7 @@
 +    if (field(args, "inject")) |inj| {
 +        if (str(inj, "file")) |f| inject_file = gpa.dupe(u8, f) catch "";
 +        if (str(inj, "text")) |t| inject_text = gpa.dupe(u8, t) catch "";
++        inject_first_line = @intCast(@max(int(inj, "firstLine") orelse std.math.maxInt(u32), 0));
 +    }
 +    if (str(args, "cacheDir")) |s| launch.cache_dir = gpa.dupe(u8, s) catch "";
 +    if (field(args, "target")) |t| {

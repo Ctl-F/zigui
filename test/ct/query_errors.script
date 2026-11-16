@@ -1,0 +1,9 @@
+# One failing probe must not spoil the others. `Missing` fails in AstGen: no fact at all.
+root query_errors.zig
+probe Good
+probe Bad
+probe Gen(0)
+probe Gen(3)
+probe Missing
+probe @as(u8, 300)
+run

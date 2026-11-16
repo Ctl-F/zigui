@@ -28,7 +28,9 @@ What the patch does (see `patches/0.17.0/0001-zigct-comptime-debugger.patch`):
   zigct sends a `zigct/fact` event: for a type its kind, size, alignment, layout, fields (type,
   offset, default), public declarations and where it was declared; for any other value its type
   and text. Query runs keep the stock ZIR (the debug-statement flag is set only for debugger
-  runs), the injected text is part of the ZIR cache key, and the golden `test/ct/query` covers it.
+  runs), the injected text is part of the ZIR cache key, and the goldens `test/ct/query*` cover it.
+  A probe that fails sends `kind: "error"` with the message. `zigct/deps` follows each probe: the
+  declarations, namespaces and files its evaluation read (what a cache entry depends on).
 
 Porting to another Zig version means redoing these hunks; they are small on purpose. The
 Zig compiler is MIT licensed; the license text ships in the tarball the script downloads.

@@ -132,20 +132,47 @@ All six QA-0 questions have an answer without building anything big:
 Next: QA-1 (`zigct query`, probe consumer, facts, goldens). First thing to prove there: enumerate a
 probe unit's dependees and print offsets/defaults, on `std.ArrayList(u32)` and a user generic.
 
-## QA-1 progress (first slice built)
+## QA-1 progress
 
-- zigct patch level 2: `launch {query: true}` + injected probe functions give `zigct/fact` events
-  (types: kind, size, align, layout, fields with offsets and defaults, pub decls, declaration site;
-  values: type and text). `test/ct/query` golden covers a generic struct, a union, an enum, a
-  comptime int and `std.ArrayList(u8)`.
-- Deviation from the plan: query mode rides on the existing DAP handshake (initialize/launch/
-  configurationDone) instead of a new `zigct query` subcommand with its own hello/probes framing.
-  The patch is much smaller and the IDE already has the client. A dedicated protocol can come
-  later if it earns its keep.
-- Found while doing it: the injected text was not part of the ZIR cache key, so a second run with
-  different probes in the same cache dir silently reused the first run's ZIR. The key now includes
-  it (also fixes the same trap for the debugger).
-- Per-probe isolation is by construction (each probe is its own comptime unit); not yet tested with
-  a failing probe.
-- Still open for QA-1: dependency listing from the incremental graph (d), a failing-probe golden,
-  `type_refs`, the IDE-side client.
+Built and committed (zigct patch level 2, goldens `test/ct/query*`):
+
+- `launch {query: true}` + injected probe functions give `zigct/fact` events (types: kind, size,
+  align, layout, fields with offset/default, pub decl names, 1-based declaration line; values:
+  type and text; failures: `kind: "error"` with the compile error's message).
+- Per-probe error isolation works: a failing probe reports its error and the others are still
+  answered. A probe that fails in AstGen (`Missing`, an undeclared identifier) gets **no fact**;
+  the client treats a probe with no answer at `terminated` as failed (its text is in stderr).
+- `zigct/deps` event per probe: what its evaluation read (see below).
+- Deviation from the plan: query mode rides on the existing DAP handshake instead of a new
+  `zigct query` subcommand. The patch is much smaller and the IDE already has the client.
+- Found on the way, fixed: injected text was not part of the ZIR cache key (a second run with
+  other probes in the same cache dir reused the first run's ZIR), and `File.getSource` re-read the
+  file without the injected text when reporting errors from a cached ZIR (compiler crash).
+
+### (d) answered: dependency lists per probe
+
+The compiler's own graph cannot be read per unit (entries do not say which dependee they belong
+to), and `Sema.declareDependency` returns early unless the compile is incremental. So query mode
+taps `declareDependency` (one line) and keeps depender -> dependee edges itself; at the end of
+a probe it follows units (nav_val, nav_ty, type_layout, struct_defaults, func) from the probe's
+comptime unit and reports the leaves: declarations (`src_hash`, with name, line and source hash),
+namespaces, `namespace_name` (a name looked up in a container), files, embedded files.
+The probes' own scaffolding is filtered out (the client sends `inject.firstLine`).
+
+Measured on a small file, per probe (project file entries; `std` entries are many more):
+
+| probe | project-file dependencies |
+|---|---|
+| `Unrelated` (a plain struct) | `Unrelated` |
+| `K = other()` | `K`, `other` |
+| `P = Pair(u32)` | `P`, `Pair` |
+| `L = std.ArrayList(u8)` | `L`, `std`, plus about 240 entries in std (array_list, debug, math, lang, ...) |
+
+So per-declaration invalidation works: editing `Unrelated` leaves the others valid. The `std`
+leaves carry source hashes, so a std cache can be keyed on the hashes of what it read (or simply on the std version).
+
+### Still open for QA-1
+- `type_refs` (facts linking to other types by canonical id).
+- The IDE side: fact store, trust gate, settings, hover provider.
+- Enum values/tag type, union offsets, declaration kinds and signatures in facts.
+- The unsaved-edit overlay (QA-5).
