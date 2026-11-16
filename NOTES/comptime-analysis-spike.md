@@ -131,3 +131,21 @@ All six QA-0 questions have an answer without building anything big:
 
 Next: QA-1 (`zigct query`, probe consumer, facts, goldens). First thing to prove there: enumerate a
 probe unit's dependees and print offsets/defaults, on `std.ArrayList(u32)` and a user generic.
+
+## QA-1 progress (first slice built)
+
+- zigct patch level 2: `launch {query: true}` + injected probe functions give `zigct/fact` events
+  (types: kind, size, align, layout, fields with offsets and defaults, pub decls, declaration site;
+  values: type and text). `test/ct/query` golden covers a generic struct, a union, an enum, a
+  comptime int and `std.ArrayList(u8)`.
+- Deviation from the plan: query mode rides on the existing DAP handshake (initialize/launch/
+  configurationDone) instead of a new `zigct query` subcommand with its own hello/probes framing.
+  The patch is much smaller and the IDE already has the client. A dedicated protocol can come
+  later if it earns its keep.
+- Found while doing it: the injected text was not part of the ZIR cache key, so a second run with
+  different probes in the same cache dir silently reused the first run's ZIR. The key now includes
+  it (also fixes the same trap for the debugger).
+- Per-probe isolation is by construction (each probe is its own comptime unit); not yet tested with
+  a failing probe.
+- Still open for QA-1: dependency listing from the incremental graph (d), a failing-probe golden,
+  `type_refs`, the IDE-side client.

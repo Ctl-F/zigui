@@ -8,6 +8,8 @@
 //!     sourceRoot stops only in files below this directory (the standard library is skipped)
 //!     cacheDir   the compiler's own cache (never the real one: its ZIR carries extra markers)
 //!     stopOnEntry  stop at the first statement in scope
+//!     query      true: a run that never pauses (protocol level 2). `inject` adds probe functions to a
+//!                file (`probeText`); each one ends with a `zigct/fact` event. See NOTES/comptime-analysis-spike.md.
 //!     target     {file, startLine, endLine}: ignore everything until a statement in that range
 //!                runs; when the block it is in finishes, the session ends
 
@@ -128,6 +130,8 @@ pub const Driver = struct {
             const t = std.mem.trimEnd(u8, client_mod.strOf(if (body == .object) body.object.get("output") else null) orelse "", "\n");
             const line = std.fmt.allocPrint(self.gpa, "  output: {s}\n", .{t}) catch return;
             self.news.append(self.gpa, line) catch self.gpa.free(line);
+        } else if (std.mem.eql(u8, name, "zigct/fact") and body == .object) {
+            self.noteFact(body.object);
         } else if (std.mem.eql(u8, name, "zigct/typeEvent") and body == .object) {
             const o = body.object;
             if (client_mod.strOf(o.get("name"))) |tn| if (!self.type_ids.contains(tn)) {
@@ -153,6 +157,41 @@ pub const Driver = struct {
             self.gpa.free(line);
             self.news.append(self.gpa, with_fields) catch self.gpa.free(with_fields);
         }
+    }
+
+    /// A query-mode fact, as a few readable lines (paths by base name: the golden must not depend on the machine).
+    fn noteFact(self: *Driver, o: std.json.ObjectMap) void {
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
+        defer buf.deinit(self.gpa);
+        const kind = client_mod.strOf(o.get("kind")) orelse "?";
+        buf.print(self.gpa, "fact {d} {s}", .{ client_mod.intOf(o.get("probe")) orelse -1, kind }) catch return;
+        if (std.mem.eql(u8, kind, "value")) {
+            buf.print(self.gpa, " {s} = {s}\n", .{ client_mod.strOf(o.get("type")) orelse "?", client_mod.strOf(o.get("text")) orelse "?" }) catch return;
+        } else if (std.mem.eql(u8, kind, "type")) {
+            buf.print(self.gpa, " {s} {s}", .{ client_mod.strOf(o.get("typeKind")) orelse "?", client_mod.strOf(o.get("name")) orelse "?" }) catch return;
+            if (o.get("size")) |_| buf.print(self.gpa, " size={d} align={d} layout={s}", .{ client_mod.intOf(o.get("size")) orelse -1, client_mod.intOf(o.get("alignment")) orelse -1, client_mod.strOf(o.get("layout")) orelse "?" }) catch return;
+            buf.appendSlice(self.gpa, "\n") catch return;
+            for (client_mod.arrayOf(o.get("fields"))) |f| {
+                if (f != .object) continue;
+                buf.print(self.gpa, "  field {s}: {s}", .{ client_mod.strOf(f.object.get("name")) orelse "?", client_mod.strOf(f.object.get("type")) orelse "" }) catch return;
+                const off = client_mod.intOf(f.object.get("offset")) orelse -1;
+                if (off >= 0) buf.print(self.gpa, " @{d}", .{off}) catch return;
+                if (f.object.get("hasDefault")) |hd| if (hd == .bool and hd.bool) buf.appendSlice(self.gpa, " = default") catch return;
+                buf.appendSlice(self.gpa, "\n") catch return;
+            }
+            // A long declaration list (std containers) is cut in the transcript; the fact has them all.
+            const decl_list = client_mod.arrayOf(o.get("pubDecls"));
+            var sep: []const u8 = "  pub ";
+            for (decl_list[0..@min(decl_list.len, 6)]) |dn| {
+                buf.print(self.gpa, "{s}{s}", .{ sep, client_mod.strOf(dn) orelse "?" }) catch return;
+                sep = ", ";
+            }
+            if (decl_list.len > 6) buf.print(self.gpa, " (+{d} more)", .{decl_list.len - 6}) catch return;
+            if (decl_list.len > 0) buf.appendSlice(self.gpa, "\n") catch return;
+            if (client_mod.strOf(o.get("file"))) |f| buf.print(self.gpa, "  declared {s}:{d}\n", .{ std.fs.path.basename(f), client_mod.intOf(o.get("line")) orelse 0 }) catch return;
+        } else buf.appendSlice(self.gpa, "\n") catch return;
+        const line = self.gpa.dupe(u8, buf.items) catch return;
+        self.news.append(self.gpa, line) catch self.gpa.free(line);
     }
 
     fn onResponse(self: *Driver, res: *const client_mod.Response) void {
@@ -224,6 +263,7 @@ pub const Driver = struct {
 ///     test                 analyze like `zig test` (for blocks inside `test` declarations)
 ///     expand N             show the children of the top frame's locals, N levels deep
 ///     compiler             also show the "Compiler" scope (branch counts)
+///     probe EXPR           (query mode) report the facts of EXPR, a declaration of `root`'s file; repeatable
 ///     types                print the type events as they arrive
 ///     typeinfo NAME        at a stop: ask for the fields of the type with that name
 ///     run                  start; stops are recorded
@@ -246,6 +286,8 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
     var opts: TranscriptOptions = .{};
     var breaks: std.ArrayListUnmanaged(struct { file: []const u8, line: u32, cond: []const u8 }) = .empty;
     defer breaks.deinit(gpa);
+    var probes: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer probes.deinit(gpa);
 
     var lines = std.mem.splitScalar(u8, script, '\n');
     while (lines.next()) |raw| {
@@ -274,6 +316,8 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             opts.expand = try std.fmt.parseInt(u32, it.next().?, 10);
         } else if (std.mem.eql(u8, verb, "compiler")) {
             opts.compiler = true;
+        } else if (std.mem.eql(u8, verb, "probe")) {
+            try probes.append(gpa, it.rest());
         } else if (std.mem.eql(u8, verb, "types")) {
             opts.types = true;
         } else if (std.mem.eql(u8, verb, "typeinfo")) {
@@ -296,6 +340,12 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
             defer gpa.free(std_lib_dir);
             const root_abs = try std.fs.path.join(gpa, &.{ dir, root });
             defer gpa.free(root_abs);
+            if (probes.items.len > 0) {
+                try runQuery(gpa, d, zig_lib, root_abs, cache, probes.items);
+                try d.waitStop();
+                try transcript(gpa, d, dir, opts, &out);
+                continue;
+            }
             var tfile: ?[]u8 = null;
             defer if (tfile) |t| gpa.free(t);
             if (target) |t| tfile = try std.fs.path.join(gpa, &.{ dir, t.file });
@@ -329,6 +379,31 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
     }
     _ = d.call("disconnect", .{}) catch {};
     return out.toOwnedSlice(gpa);
+}
+
+/// Query mode: a run that never pauses. Each expression becomes a probe function appended to the
+/// file (see `zct_hook.emitFact`); the facts arrive as `zigct/fact` events, then `terminated`.
+pub fn probeText(gpa: std.mem.Allocator, exprs: []const []const u8) ![]u8 {
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer text.deinit(gpa);
+    for (exprs, 1..) |e, i| try text.print(gpa,
+        "\nfn zct_probe_{d}() void {{ const zct_v{d} = {s}; if (@TypeOf(zct_v{d}) == type) {{ _ = @sizeOf(zct_v{d}); }} }}\ncomptime {{ zct_probe_{d}(); }}\n",
+        .{ i, i, e, i, i, i });
+    return text.toOwnedSlice(gpa);
+}
+
+fn runQuery(gpa: std.mem.Allocator, d: *Driver, zig_lib: []const u8, root_abs: []const u8, cache: []const u8, exprs: []const []const u8) !void {
+    const text = try probeText(gpa, exprs);
+    defer gpa.free(text);
+    _ = try d.call("initialize", .{ .adapterID = "zigui-test" });
+    _ = try d.call("launch", .{
+        .zigArgs = [_][]const u8{ root_abs, "--zig-lib-dir", zig_lib },
+        .cacheDir = cache,
+        .query = true,
+        .inject = .{ .file = root_abs, .text = text },
+    });
+    d.stopped = false;
+    _ = try d.call("configurationDone", .{});
 }
 
 const TranscriptOptions = struct { expand: u32 = 0, compiler: bool = false, types: bool = false, typeinfo: []const u8 = "" };
@@ -514,6 +589,10 @@ test "zigct: conditional breakpoints (comparisons of locals and fields, and/or/n
     try golden("condition");
     try golden("condition_fields");
     try golden("condition_error");
+}
+
+test "zigct: query mode answers declarations with facts and never pauses" {
+    try golden("query");
 }
 
 test "zigct: types made with the reify builtins are reported and open like any struct" {

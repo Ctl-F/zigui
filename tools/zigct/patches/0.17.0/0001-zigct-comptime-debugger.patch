@@ -61,13 +61,19 @@
  
      if (block.instructions.items.len != 0) {
          const idx = block.instructions.items[block.instructions.items.len - 1];
-@@ -5864,6 +5871,17 @@
+@@ -5864,6 +5871,23 @@
      });
  }
  
 +/// zigct: make sure a type's layout is resolved so its fields can be read (false when that fails).
 +pub fn zctEnsureLayout(sema: *Sema, ty: Type) bool {
 +    sema.ensureLayoutResolved(ty, LazySrcLoc.unneeded, .init) catch return false;
++    return true;
++}
++
++/// zigct: make sure a (non-tuple) struct's default field values are resolved (false when that fails).
++pub fn zctEnsureDefaults(sema: *Sema, ty: Type) bool {
++    sema.ensureStructDefaultsResolved(ty, LazySrcLoc.unneeded) catch return false;
 +    return true;
 +}
 +
@@ -79,7 +85,7 @@
  fn zirDbgEmptyStmt(_: *Sema, block: *Block, _: Zir.Inst.Index) CompileError!void {
      if (block.isComptime() or block.ownerModule().strip) return;
      _ = try block.addNoOp(.dbg_empty_stmt);
-@@ -5878,6 +5896,9 @@
+@@ -5878,6 +5902,9 @@
      const str_op = sema.code.instructions.items(.data)[@backingInt(inst)].str_op;
      const operand = sema.resolveInst(str_op.operand);
      const name = str_op.getStr(sema.code);
@@ -89,7 +95,7 @@
      try sema.addDbgVar(block, operand, air_tag, name);
  }
  
-@@ -7221,7 +7242,8 @@
+@@ -7221,7 +7248,8 @@
          for (vals, args) |*v, a| v.* = sema.resolveValue(a).?.toIntern();
          break :arg_vals vals;
      } else undefined;
@@ -99,7 +105,7 @@
          const memoized_call_index = ip.getIfExists(.{
              .memoized_call = .{
                  .func = func_val.?.toIntern(),
-@@ -7334,6 +7356,22 @@
+@@ -7334,6 +7362,22 @@
          }
      }
  
@@ -122,7 +128,7 @@
      if (!block.isComptime() and !block.is_typeof) {
          const zir_tags = sema.code.instructions.items(.tag);
          const zir_datas = sema.code.instructions.items(.data);
-@@ -20440,7 +20478,9 @@
+@@ -20440,7 +20484,9 @@
              errdefer pt.destroyNamespace(new_namespace_index);
              if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
              try sema.addTypeReferenceEntry(src, .fromInterned(wip.index));
@@ -133,7 +139,7 @@
          },
      }
  }
-@@ -20661,7 +20701,9 @@
+@@ -20661,7 +20707,9 @@
              errdefer pt.destroyNamespace(new_namespace_index);
              if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
              try sema.addTypeReferenceEntry(src, .fromInterned(wip.index));
@@ -144,7 +150,7 @@
          },
      }
  }
-@@ -20813,7 +20855,9 @@
+@@ -20813,7 +20861,9 @@
              errdefer pt.destroyNamespace(new_namespace_index);
              if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
              try sema.addTypeReferenceEntry(src, .fromInterned(wip.index));
@@ -155,7 +161,7 @@
          },
      }
  }
-@@ -26165,6 +26209,7 @@
+@@ -26165,6 +26215,7 @@
  
  fn emitBackwardBranch(sema: *Sema, block: *Block, src: LazySrcLoc) !void {
      sema.branch_count += 1;
@@ -163,7 +169,7 @@
      if (sema.branch_count > sema.branch_quota) {
          const msg = msg: {
              const msg = try sema.errMsg(
-@@ -35395,6 +35440,7 @@
+@@ -35395,6 +35446,7 @@
          else => |e| return e,
      };
  
@@ -171,7 +177,7 @@
      return .fromType(ty);
  }
  fn zirUnionDecl(
-@@ -35471,6 +35517,7 @@
+@@ -35471,6 +35523,7 @@
          else => |e| return e,
      };
  
@@ -179,7 +185,7 @@
      return .fromType(ty);
  }
  fn zirEnumDecl(
-@@ -35526,6 +35573,7 @@
+@@ -35526,6 +35579,7 @@
          else => |e| return e,
      };
  
@@ -187,7 +193,7 @@
      return .fromType(ty);
  }
  fn zirOpaqueDecl(
-@@ -35578,6 +35626,7 @@
+@@ -35578,6 +35632,7 @@
          else => |e| return e,
      };
  
@@ -255,15 +261,16 @@
      switch (stringToEnum(Cmd, cmd) orelse {
          std.log.info("{s}", .{usage});
          fatal("unknown command: {s}", .{args[1]});
-@@ -329,6 +359,24 @@
+@@ -329,6 +359,25 @@
              dev.check(.build_lib_command);
              return buildOutputType(gpa, arena, io, args, .{ .build = .Lib }, environ_map);
          },
 +        .@"dap-comptime" => {
 +            // zigct: a comptime debugger speaking DAP on stdin/stdout (see zct_hook.zig).
 +            zct_hook.initDap(io);
-+            std.zig.AstGen.zct_emit_comptime_dbg = true;
 +            if (!zct_hook.handshake()) return;
++            // A query run (`launch.query`) wants the stock ZIR: no debug statements in comptime scopes.
++            std.zig.AstGen.zct_emit_comptime_dbg = !zct_hook.launch.query;
 +            var list: std.ArrayList([]const u8) = .empty;
 +            try list.append(arena, args[0]);
 +            try list.append(arena, if (zct_hook.launch.test_mode) "test" else "build-obj");
@@ -280,7 +287,7 @@
          .@"build-obj" => {
              dev.check(.build_obj_command);
              return buildOutputType(gpa, arena, io, args, .{ .build = .Obj }, environ_map);
-@@ -3866,6 +3914,7 @@
+@@ -3866,6 +3915,7 @@
              error.CompileErrorsReported => {
                  assert(listen == .none);
                  saveState(comp, incremental);
@@ -288,7 +295,7 @@
                  process.exit(1);
              },
              else => |e| return e,
-@@ -3980,6 +4029,7 @@
+@@ -3980,6 +4030,7 @@
      }
  
      // Skip resource deallocation in release builds; let the OS do it.
@@ -332,7 +339,16 @@
  const codegen = @import("../codegen.zig");
  const crash_report = @import("../crash_report.zig");
  
-@@ -630,14 +631,17 @@
+@@ -492,6 +493,8 @@
+         file.path.addToHasher(&h.hasher);
+         h.addBytes(build_options.version);
+         h.add(builtin.zig_backend);
++        // zigct: injected text changes the file's ZIR, so it is part of the key.
++        if (zct_hook.enabled) h.addBytes(zct_hook.injectionFor(comp, file.path));
+         break :d h.final();
+     };
+ 
+@@ -630,14 +633,17 @@
          if (stat.size > std.math.maxInt(u32))
              return error.FileTooBig;
  
@@ -390,7 +406,7 @@
          const last = gz.instructions.items[gz.instructions.items.len - 1];
 --- /dev/null
 +++ b/src/zct_hook.zig
-@@ -0,0 +1,1159 @@
+@@ -0,0 +1,1270 @@
 +//! zigct: a comptime debugger inside the compiler. Sema calls the entry points below while it
 +//! evaluates comptime code (see the patch in tools/zigct/patches). Everything is a no-op unless
 +//! `enabled`. Two modes:
@@ -407,7 +423,8 @@
 +
 +/// The version of this patch's protocol (the IDE asks for the level it needs: `zigct.required_level`).
 +/// 1: includeStd / zigct/setScope (stepping into the standard library).
-+pub const level: u32 = 1;
++/// 2: query mode (launch `query`: `zigct/fact` events for probe functions; injected text is part of the ZIR cache key).
++pub const level: u32 = 2;
 +
 +pub var enabled: bool = false;
 +var dap: bool = false;
@@ -444,6 +461,9 @@
 +    /// Loop iterations of this frame's analysis, and their count at its last statement marker.
 +    loops: u32 = 0,
 +    last_loops: u32 = 0,
++    /// Query mode: this frame is a probe (`zct_probe_<id>`); its value is noted by `onVar`.
++    probe_id: i64 = -1,
++    probe_val: ?Value = null,
 +};
 +
 +const BodyMark = struct { locals: usize, pushed_frame: bool };
@@ -468,7 +488,11 @@
 +        const top = frames.items[frames.items.len - 1];
 +        push = top.sema != sema or top.inlining != block.inlining;
 +    }
-+    if (push) frames.append(gpa, .{ .sema = sema, .inlining = block.inlining, .name = frameName(sema, block) }) catch @panic("OOM");
++    if (push) {
++        const name = frameName(sema, block);
++        const probe_id: i64 = if (launch.query and block.inlining != null and std.mem.startsWith(u8, name, "zct_probe_")) (std.fmt.parseInt(i64, name["zct_probe_".len..], 10) catch -1) else -1;
++        frames.append(gpa, .{ .sema = sema, .inlining = block.inlining, .name = name, .probe_id = probe_id }) catch @panic("OOM");
++    }
 +    bodies.append(gpa, .{ .locals = locals.items.len, .pushed_frame = push }) catch @panic("OOM");
 +    if (pending.items.len > 0) {
 +        // Only a new inline-call frame takes them (a lexical body inside it has none pending).
@@ -491,6 +515,7 @@
 +            std.process.exit(0);
 +        }
 +        const f = frames.pop().?;
++        if (f.probe_id >= 0) emitFact(f);
 +        gpa.free(f.name);
 +        gpa.free(f.file);
 +    }
@@ -602,6 +627,7 @@
 +pub fn onVar(sema: *Sema, block: *Sema.Block, name: []const u8, val: ?Value, ptr_ty: ?Type) void {
 +    if (frames.items.len == 0) return;
 +    const f = &frames.items[frames.items.len - 1];
++    if (f.probe_id >= 0 and std.mem.startsWith(u8, name, "zct_v")) f.probe_val = val;
 +    if (f.resolved and !f.in_scope) return;
 +    locals.append(gpa, .{ .sema = sema, .name = name, .val = val, .ptr_ty = ptr_ty, .block = block, .frame = frames.items.len - 1 }) catch @panic("OOM");
 +}
@@ -837,6 +863,103 @@
 +    }, null);
 +}
 +
++// ---- query mode: facts ----
++
++/// A probe function ended: say what its value is. `kind` is "type" (with layout facts), "value"
++/// (rendered text) or "unknown" (not comptime-known). Layout is resolved here; it can fail.
++fn emitFact(f: Frame) void {
++    const sema = f.sema;
++    const zcu = sema.pt.zcu;
++    const ip = &zcu.intern_pool;
++    const val = f.probe_val orelse {
++        event("zigct/fact", .{ .probe = f.probe_id, .kind = "unknown" });
++        return;
++    };
++    if (val.typeOf(zcu).toIntern() != .type_type) {
++        const text = fmtValue(sema, val);
++        defer gpa.free(text);
++        const tn = typeName(zcu, val.typeOf(zcu));
++        defer gpa.free(tn);
++        event("zigct/fact", .{ .probe = f.probe_id, .kind = "value", .type = tn, .text = text });
++        return;
++    }
++    const ty = val.toType();
++    const name = typeName(zcu, ty);
++    defer gpa.free(name);
++    const kind = kindName(zcu, ty) orelse {
++        event("zigct/fact", .{ .probe = f.probe_id, .kind = "type", .name = name, .typeKind = @tagName(ty.zigTypeTag(zcu)) });
++        return;
++    };
++    if (!sema.zctEnsureLayout(ty)) {
++        event("zigct/fact", .{ .probe = f.probe_id, .kind = "type", .name = name, .typeKind = kind, .layoutError = true });
++        return;
++    }
++    // Default values are a separate step after the layout (tuples have none to resolve).
++    if (ip.indexToKey(ty.toIntern()) == .struct_type) _ = sema.zctEnsureDefaults(ty);
++    const Field = struct { name: []const u8, type: []const u8, offset: i64 = -1, isComptime: bool = false, hasDefault: bool = false };
++    var out: std.ArrayList(Field) = .empty;
++    defer {
++        for (out.items) |fl| {
++            gpa.free(fl.type);
++            gpa.free(@constCast(fl.name));
++        }
++        out.deinit(gpa);
++    }
++    const n = fieldCount(zcu, ty);
++    for (0..@min(n, 500)) |i| {
++        switch (ip.indexToKey(ty.toIntern())) {
++            .struct_type => {
++                const ft = ty.fieldType(i, zcu);
++                const fname = if (ty.structFieldName(i, zcu).unwrap()) |nm| gpa.dupe(u8, nm.toSlice(ip)) catch continue else std.fmt.allocPrint(gpa, "{d}", .{i}) catch continue;
++                out.append(gpa, .{
++                    .name = fname,
++                    .type = typeName(zcu, ft),
++                    .offset = if (ty.containerLayout(zcu) == .@"packed") @as(i64, -1) else @intCast(ty.structFieldOffset(i, zcu)),
++                    .isComptime = ty.structFieldIsComptime(i, zcu),
++                    .hasDefault = ty.structFieldDefaultValue(i, zcu) != null,
++                }) catch {};
++            },
++            .enum_type => {
++                const fname = gpa.dupe(u8, ty.enumFieldName(i, zcu).toSlice(ip)) catch continue;
++                out.append(gpa, .{ .name = fname, .type = gpa.dupe(u8, "") catch continue }) catch {};
++            },
++            .union_type => {
++                const tag_ty = ty.unionTagTypeHypothetical(zcu);
++                const fname = gpa.dupe(u8, tag_ty.enumFieldName(i, zcu).toSlice(ip)) catch continue;
++                out.append(gpa, .{ .name = fname, .type = typeName(zcu, ty.unionFieldTypeByIndex(i, zcu)) }) catch {};
++            },
++            else => {},
++        }
++    }
++    // Declarations of the type's namespace.
++    var decls: std.ArrayList([]const u8) = .empty;
++    defer decls.deinit(gpa);
++    var pubs: usize = 0;
++    if (ty.getNamespace(zcu).unwrap()) |nsi| {
++        const ns = zcu.namespacePtr(nsi);
++        for (ns.pub_decls.keys()) |nav| {
++            decls.append(gpa, ip.getNav(nav).name.toSlice(ip)) catch {};
++            pubs += 1;
++        }
++    }
++    const file_abs: []const u8 = if (ty.typeDeclSrcLine(zcu) != null) (zcu.namespacePtr(ty.getNamespace(zcu).unwrap().?).fileScope(zcu).path.toAbsolute(&zcu.comp.dirs, gpa) catch "") else "";
++    defer if (file_abs.len > 0) gpa.free(file_abs);
++    event("zigct/fact", .{
++        .probe = f.probe_id,
++        .kind = "type",
++        .name = name,
++        .typeKind = kind,
++        .size = ty.abiSize(zcu),
++        .alignment = ty.abiAlignment(zcu).toByteUnits() orelse 0,
++        .layout = if (ip.indexToKey(ty.toIntern()) == .struct_type or ip.indexToKey(ty.toIntern()) == .union_type) @tagName(ty.containerLayout(zcu)) else "n/a",
++        .isTuple = ty.isTuple(zcu),
++        .fields = out.items,
++        .pubDecls = decls.items,
++        .file = file_abs,
++        .line = ty.typeDeclSrcLine(zcu) orelse 0,
++    });
++}
++
 +// ---- trace mode ----
 +
 +var stmt_count: u64 = 0;
@@ -1015,6 +1138,9 @@
 +    test_mode: bool = false,
 +    /// Keep the compiler's memoization of comptime calls (default: off, so every call is stepped).
 +    memoize: bool = false,
++    /// Query mode (`query: true`): nothing ever pauses; each probe function `zct_probe_<id>` that
++    /// holds `const zct_v<id> = <expression>;` is answered with a `zigct/fact` event when it ends.
++    query: bool = false,
 +};
 +pub var launch: Launch = .{};
 +
@@ -1452,6 +1578,7 @@
 +    stop_on_entry = boolean(args, "stopOnEntry") orelse false;
 +    launch.test_mode = boolean(args, "testMode") orelse false;
 +    launch.memoize = boolean(args, "memoize") orelse false;
++    launch.query = boolean(args, "query") orelse false;
 +    include_std = boolean(args, "includeStd") orelse false;
 +    if (str(args, "stdRoot")) |r| std_root = gpa.dupe(u8, r) catch "";
 +    if (field(args, "inject")) |inj| {

@@ -1,0 +1,7 @@
+root query.zig
+probe P
+probe N
+probe E
+probe U
+probe L
+run
