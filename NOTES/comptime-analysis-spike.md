@@ -59,5 +59,75 @@ Module args taken from the compile command that `zigct build ide` runs (`ps` whi
   a cold std miss is acceptable on demand. Project-type facts can be 10 s: they need the cache
   and stale-while-revalidate, and `live` over a large project stays off by default.
 
-Still to do: (b) stock ZIR without the dbg flag, (c) type facts and canonical id scheme,
-(d) dependency logging, (e) where the compiler reads files, (f) memoized calls.
+## QA-0 (b) stock ZIR (read from the patched tree, `~/.cache/zigui-ide/zigct/src/zig-0.17.0`)
+
+- The only thing that changes the ZIR is the global `std.zig.AstGen.zct_emit_comptime_dbg`, set in
+  `src/main.zig` only for the DAP and trace modes (lines 289 and 365). A query mode simply does
+  not set it, so its ZIR is the stock compiler's.
+- The ZIR cache key (`Zcu.PerThread.updateFile`) is file path + compiler version string + backend;
+  it does **not** include the flag. So debugger runs and query runs must never share a
+  `--cache-dir`: a debugger run would poison a query run's ZIR with the extra `dbg_stmt`s, and
+  the other way round the debugger would find no dbg ZIR. Keep the rule "own cache dir per mode".
+  Sharing the user's real `.zig-cache` with query runs is possible in principle but not worth it
+  (and a zigct build reports the stock version string, so it would not even be distinguishable).
+  Since the cache does not speed up `-fno-emit-bin` runs anyway (QA-0 a), use a private dir.
+
+## QA-0 (e) where the compiler reads source
+
+- Exactly one site reads `.zig`/`.zon` source: `Zcu.PerThread.updateFile` (src/Zcu/PerThread.zig,
+  opens at ~477, reads into `source` at ~638). It already has the debugger's injection hook
+  (`zct_hook.injectionFor`, text appended to one file). An **overlay** (path -> unsaved contents)
+  is a small change there: if the path is in the overlay, use that buffer instead of the file,
+  and skip the stat-based ZIR cache validation for it (the cache is keyed on mtime/size/inode).
+- `@embedFile` is read separately (`PerThread.zig` ~2946, `newEmbedFile`); translate-c outputs go
+  through the cache manifest. An overlay for embed files is optional.
+- So QA-5 (unsaved edits) needs no shadow tree: pass `path -> contents` in the handshake.
+
+## QA-0 (d) dependency recording: the compiler already tracks it
+
+- Per-declaration source hashes exist in ZIR: `Zir.getAssociatedSrcHash(inst)` (lib/std/zig/Zir.zig
+  ~4887), the same hash the incremental compiler uses to decide whether a declaration changed
+  (`Zcu.zig` `.src_hash` dependee, ~4598).
+- The incremental dependency graph (`Zcu.markDependeeOutdated`, dependee kinds `.src_hash`,
+  `.nav_val`, `.nav_ty`, `.interned`, `.embed_file`, `.source_file`, ...) records, per analysis
+  unit, what it read. A probe's dependency list can be read out of that graph after the probe's
+  unit has been analyzed, instead of instrumenting every resolution point. This is much smaller
+  than the "log each resolution" patch in the plan. To verify in QA-1: make a probe unit, finish
+  analysis, enumerate its dependees, map `.src_hash` to (file, decl name, hash).
+- Therefore per-declaration invalidation may be cheap enough to do from the start. The coarse
+  fallback (hash of all module files + environment) stays as the first, simplest key.
+
+## QA-0 (c) type facts and the canonical id
+
+- The data already exists: `zct_hook.onType` / `typeInfo` give name, kind, field names and field
+  types, `abiSize`, `abiAlignment` after layout is resolved. Missing for facts: field offsets,
+  defaults, decls, tag type, layout kind (auto/extern/packed), `is_pub`. All are reachable from
+  `Type` (`structFieldOffset`, `structFieldDefaultValue`, namespace decls); call
+  `resolveStructLayout` / `resolveUnionLayout` first (only `onType`'s `.layout` phase does today).
+- Type ids are `InternPool.Index` values: **valid only within one run**. The cache key must be
+  textual. Proposal: `canonical = <declaring file, relative to its module root or `std`> + ":" +
+  <the compiler's type name, which includes the generic arguments, e.g. Aligned(u32,null)>`, plus
+  the declaration's line to separate two same-named types in one file. Types mentioned inside the
+  name keep their own fmt names, which can collide across files, so `type_refs` carry
+  (file, name) pairs rather than bare names. Anonymous/tuple types: use the structural text.
+- Decide when QA-1 prints real facts; the transcript will show how names look.
+
+## QA-0 (f) memoized comptime calls
+
+- Memoization only affects re-observing a call (`want_memoize` in Sema.zig ~7246;
+  `zct_hook.skipMemo` turns it off for the debugger). A declaration probe reads the declaration's
+  resolved value/type, which is always available, so memoization does not hide it.
+  Confirm with a golden in QA-1 (two identical calls, probe both declarations).
+
+## Gate result
+
+All six QA-0 questions have an answer without building anything big:
+1. Batching wins on the fixed cost, but cost follows project code, not probe count. (a)
+2. Query runs use the stock ZIR and a private cache dir. (b)
+3. Overlay for unsaved edits is a small patch at one read site. (e)
+4. Dependencies can come from the compiler's incremental graph. (d)
+5. Type ids are run-local; the cache key is textual. (c)
+6. Memoization is not an issue for declaration probes. (f)
+
+Next: QA-1 (`zigct query`, probe consumer, facts, goldens). First thing to prove there: enumerate a
+probe unit's dependees and print offsets/defaults, on `std.ArrayList(u32)` and a user generic.
