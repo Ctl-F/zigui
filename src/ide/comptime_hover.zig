@@ -13,6 +13,13 @@ const facts = @import("comptime_facts.zig");
 const service = @import("comptime_service.zig");
 const documents = @import("documents.zig");
 const project_mod = @import("project.zig");
+const probes_mod = @import("comptime_probes.zig");
+const settings = @import("settings.zig");
+const CodeEditor = @import("../widgets/code_editor.zig").CodeEditor;
+const Decoration = @import("../widgets/code_editor.zig").Decoration;
+
+/// Decoration owner of the underlines (see `mark`).
+pub const deco_owner = 6;
 
 const max_fields = 12;
 
@@ -22,23 +29,61 @@ pub const Hover = struct {
     project: *const project_mod.Project,
     /// Pointer to the app's (lazily created) service.
     service: *?*service.Service,
+    /// The setting (`comptime.analysis`): nothing is offered when it is `off`.
+    mode: *const settings.ComptimeMode,
 
     pub fn provider(self: *Hover) hover_mod.HoverProvider {
         return hover_mod.HoverProvider.bind(self, hover);
     }
 
     fn hover(self: *Hover, req: *const hover_mod.HoverRequest, out: *hover_mod.Lines) void {
-        const svc = self.service.* orelse return;
+        if (self.mode.* == .off) return;
         const doc = for (self.docs.docs.items) |d| {
             if (d.editor == req.editor) break d;
         } else return;
         if (!std.mem.endsWith(u8, doc.path, ".zig")) return;
         const abs = self.project.absPath(self.gpa, doc.path) catch return;
         defer self.gpa.free(abs);
-        const hit = svc.lookup(abs, req.word) orelse return;
-        describe(req.word, hit.entry, hit.fresh, out);
+        if (self.service.*) |svc| {
+            if (svc.lookup(abs, req.word)) |hit| return describe(req.word, hit.entry, hit.fresh, out);
+            if (svc.busy()) {
+                if (self.isProbe(req)) out.add("comptime: analyzing...");
+                return;
+            }
+        }
+        // Not answered yet: say so for names that can be, and how to ask.
+        if (self.isProbe(req)) out.add("comptime: not analyzed yet (Zig > Comptime: Analyze File)");
+    }
+
+    /// Is the word under the pointer a file-level constant, so analysis has something to say about it?
+    fn isProbe(self: *Hover, req: *const hover_mod.HoverRequest) bool {
+        const core = req.editor.core();
+        const text = core.doc.textAlloc(self.gpa, 0, core.doc.len()) catch return false;
+        defer self.gpa.free(text);
+        const src = self.gpa.dupeSentinel(u8, text, 0) catch return false;
+        defer self.gpa.free(src);
+        const list = probes_mod.find(self.gpa, src) catch return false;
+        defer probes_mod.free(self.gpa, list);
+        for (list) |p| {
+            if (std.mem.eql(u8, p.name, req.word)) return true;
+        }
+        return false;
     }
 };
+
+/// Underline the names of `source` (the text of `abs`, shown in `ed`) that have answers: teal when
+/// fresh, grey when the file changed since. Replaces the earlier underlines of this feature.
+pub fn mark(gpa: std.mem.Allocator, svc: *service.Service, ed: *CodeEditor, abs: []const u8, source: [:0]const u8) void {
+    const list = probes_mod.find(gpa, source) catch return;
+    defer probes_mod.free(gpa, list);
+    var decos: std.ArrayListUnmanaged(Decoration) = .empty;
+    defer decos.deinit(gpa);
+    for (list) |p| {
+        const hit = svc.lookup(abs, p.name) orelse continue;
+        decos.append(gpa, .{ .start = p.start, .end = p.end, .kind = if (hit.fresh) .comptime_fact else .comptime_stale }) catch return;
+    }
+    if (decos.items.len == 0) ed.clearDecorations(deco_owner) else ed.setDecorations(deco_owner, decos.items) catch {};
+}
 
 /// The tooltip lines for one answer.
 pub fn describe(name: []const u8, entry: *const facts.Entry, fresh: bool, out: *hover_mod.Lines) void {

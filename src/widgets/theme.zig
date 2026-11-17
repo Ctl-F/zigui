@@ -76,6 +76,9 @@ pub const EditorColors = struct {
     squiggle_error: Color = Color.rgb(0xf0, 0x50, 0x50),
     squiggle_warning: Color = Color.rgb(0xe6, 0xbe, 0x3c),
     squiggle_info: Color = Color.rgb(0x5a, 0xa0, 0xf0),
+    /// Dotted underline of a name the compiler has answered about (comptime analysis), and the same once out of date.
+    comptime_fact: Color = Color.rgb(0x4e, 0xc9, 0xb0),
+    comptime_stale: Color = Color.rgb(0x8c, 0x8c, 0x8c),
     /// Whole-line tints for build output.
     line_error: Color = Color.rgba(0xf0, 0x50, 0x50, 0x2a),
     line_warning: Color = Color.rgba(0xe6, 0xbe, 0x3c, 0x24),

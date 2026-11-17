@@ -78,6 +78,9 @@ pub const DecorationKind = enum {
     error_squiggle,
     warning_squiggle,
     info_squiggle,
+    /// A dotted underline: the name has a comptime answer (hover shows it); the stale one is dimmer.
+    comptime_fact,
+    comptime_stale,
     /// Whole-line background tints (build output: errors, warnings, notes).
     error_line,
     warning_line,
@@ -1326,6 +1329,12 @@ pub const CodeEditor = struct {
                         };
                         // The whole row, not just the text.
                         try list.fillRect(.{ .x = origin_x + self.scroll_x, .y = row_y, .w = 4000, .h = m.line_h }, Paint.solid(tint));
+                    },
+                    .comptime_fact, .comptime_stale => {
+                        const color = if (d.kind == .comptime_fact) colors.comptime_fact else colors.comptime_stale;
+                        const base = row_y + m.line_h - 2;
+                        var x = x0;
+                        while (x < x1) : (x += 4) try list.line(.{ .x = x, .y = base }, .{ .x = @min(x + 2, x1), .y = base }, 1.2, Paint.solid(color));
                     },
                     .error_squiggle, .warning_squiggle, .info_squiggle => {
                         const color = switch (d.kind) {

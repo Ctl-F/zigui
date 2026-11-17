@@ -212,14 +212,14 @@ pub const Index = struct {
     }
 
     /// What expression `node` of `file` stands for, if it is a namespace or type.
-    fn eval(self: *Index, file: *File, node: Node.Index, depth: u32) ?Ref {
+    fn eval(self: *Index, file: *File, node: Node.Index, at: usize, depth: u32) ?Ref {
         if (depth > max_depth) return null;
         const ast = &file.ast;
         switch (ast.nodeTag(node)) {
-            .identifier => return self.resolveFirst(file, ast.tokenSlice(ast.nodeMainToken(node)), none, depth + 1),
+            .identifier => return self.resolveFirst(file, ast.tokenSlice(ast.nodeMainToken(node)), at, depth + 1),
             .field_access => {
                 const lhs, const name_tok = ast.nodeData(node).node_and_token;
-                const base = self.eval(file, lhs, depth + 1) orelse return null;
+                const base = self.eval(file, lhs, at, depth + 1) orelse return null;
                 const d = findDecl(base, ast.tokenSlice(name_tok)) orelse return null;
                 return self.declRef(base.file, d, depth + 1);
             },
@@ -234,7 +234,7 @@ pub const Index = struct {
                 const target = self.importTarget(file, lit[1 .. lit.len - 1]) orelse return null;
                 return .{ .file = target };
             },
-            .grouped_expression => return self.eval(file, ast.nodeData(node).node_and_token[0], depth + 1),
+            .grouped_expression => return self.eval(file, ast.nodeData(node).node_and_token[0], at, depth + 1),
             else => if (isContainer(ast, node)) return .{ .file = file, .node = node },
         }
         return null;
@@ -276,7 +276,7 @@ pub const Index = struct {
                 const pt = ast.fullPtrType(node) orelse return null;
                 return self.evalType(file, pt.ast.child_type, at, depth + 1);
             },
-            else => return self.eval(file, node, depth + 1),
+            else => return self.eval(file, node, at, depth + 1),
         }
     }
 
@@ -302,6 +302,12 @@ pub const Index = struct {
                 const proto = if (target.file.ast.nodeTag(target.node) == .fn_decl) target.file.ast.nodeData(target.node).node_and_node[0] else target.node;
                 const fp = target.file.ast.fullFnProto(&fb, proto) orelse return null;
                 const rt = fp.ast.return_type.unwrap() orelse return null;
+                // A function that makes a type (`fn List(comptime T: type) type`): the container it returns.
+                const tf = target.file;
+                if (tf.ast.nodeTag(rt) == .identifier and std.mem.eql(u8, tf.ast.tokenSlice(tf.ast.nodeMainToken(rt)), "type")) {
+                    if (target.file.ast.nodeTag(target.node) != .fn_decl) return null;
+                    return self.returnedContainer(tf, target.node, depth + 1);
+                }
                 return self.evalType(target.file, rt, none, depth + 1);
             },
             .struct_init_one, .struct_init_one_comma, .struct_init, .struct_init_comma => {
@@ -310,8 +316,34 @@ pub const Index = struct {
                 const t = si.ast.type_expr.unwrap() orelse return null;
                 return self.evalType(file, t, at, depth + 1);
             },
-            else => return self.eval(file, node, depth + 1),
+            else => return self.eval(file, node, at, depth + 1),
         }
+    }
+
+    /// The container a type-making function (`fn_decl` of `file`) returns: the first `return` in
+    /// its body, at any depth, whose value is a container literal or a call that leads to one
+    /// (`return Aligned(T, null);` follows `Aligned`). Type parameters stay unsubstituted: the
+    /// member names are right, their types may mention `T`.
+    fn returnedContainer(self: *Index, file: *File, fn_node: Node.Index, depth: u32) ?Ref {
+        if (depth > max_depth) return null;
+        const ast = &file.ast;
+        const sp = nodeSpan(ast, fn_node);
+        var i: u32 = 1;
+        while (i < ast.nodes.len) : (i += 1) {
+            const n: Node.Index = @enumFromInt(i);
+            if (ast.nodeTag(n) != .@"return") continue;
+            const st = ast.tokenStart(ast.nodeMainToken(n));
+            if (st < sp.start or st >= sp.end) continue;
+            const value = ast.nodeData(n).opt_node.unwrap() orelse continue;
+            if (isContainer(ast, value)) return .{ .file = file, .node = value };
+            switch (ast.nodeTag(value)) {
+                .call, .call_comma, .call_one, .call_one_comma => {
+                    if (self.evalValue(file, value, none, depth + 1)) |r| return r;
+                },
+                else => {},
+            }
+        }
+        return null;
     }
 
     const DeclAt = struct { file: *File, node: Node.Index };
@@ -748,6 +780,49 @@ test "parameters, locals and call results lead to their types (the build.zig cas
     // Outside the function the names do not exist.
     out.clearRetainingCapacity();
     try testing.expect(!index.membersOfAt(buf, &.{"b"}, 0, &out));
+}
+
+test "a local type alias of a generic container: the members of std.ArrayList(u32) are found for a variable of it" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "lib/std");
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/std/std.zig", .data =
+        \\const array_list = @import("array_list.zig");
+        \\pub fn ArrayList(comptime T: type) type {
+        \\    return array_list.Aligned(T, null);
+        \\}
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/std/array_list.zig", .data =
+        \\pub fn Aligned(comptime T: type, comptime alignment: ?u8) type {
+        \\    if (alignment) |a| {
+        \\        if (a == 1) return Aligned(T, null);
+        \\    }
+        \\    return struct {
+        \\        const Self = @This();
+        \\        items: []T,
+        \\        capacity: usize,
+        \\        pub const empty: Self = .{ .items = &.{}, .capacity = 0 };
+        \\        pub fn append(self: *Self, item: T) void { _ = self; _ = item; }
+        \\    };
+        \\}
+    });
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    var index = try Index.init(testing.allocator, io, try stdPath(&tmp, &pbuf));
+    defer index.deinit();
+    const src = "const std = @import(\"std\");\nfn f() void {\n    const a = std.ArrayList(u32);\n    var b: a = .empty;\n    b._zigui_;\n}\n";
+    const buf = try index.parseBuffer(src, "/p");
+    defer index.freeBuffer(buf);
+    const at_b = std.mem.indexOf(u8, src, "b._zigui_").?;
+    var out: std.ArrayListUnmanaged(Member) = .empty;
+    defer out.deinit(testing.allocator);
+    try testing.expect(index.membersOfAt(buf, &.{"b"}, at_b, &out));
+    try testing.expect(find(out.items, "items") != null);
+    try testing.expect(find(out.items, "append") != null);
+    // The alias itself (`a.`) lists the same container.
+    out.clearRetainingCapacity();
+    try testing.expect(index.membersOfAt(buf, &.{"a"}, at_b, &out));
+    try testing.expect(find(out.items, "capacity") != null);
 }
 
 test "no std dir means std does not resolve, and a broken buffer still indexes what parses" {

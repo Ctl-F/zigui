@@ -566,7 +566,9 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   language), ranks them (prefix, case-insensitive prefix, subsequence) and inserts
   with `CodeEditor.replaceRange`. `ide/zig_index.zig` + `ide/zig_complete.zig`
   answer for Zig from `std.zig.Ast` alone (std found via `zig env`), no language
-  server; types of values are not inferred, which is where an LSP will add to it.
+  server; types of values are not inferred, which is where an LSP will add to it. With nothing
+  typed after a `.` the list shows fields, then functions, then the rest, alphabetically (keywords
+  dropped after a dot); typing a letter switches to match ranking.
   The test rig moved to `core/test_rig.zig` so framework tests can share it.
 - File tree editing: right-click New File/New Folder/Rename/Delete/Copy Path and
   drag-to-move in `FilesPanel` (names asked through `Prompt`, folder under the

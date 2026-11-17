@@ -172,6 +172,12 @@ const App = struct {
     /// A file (absolute) waiting for the module graph before its probes are asked.
     ct_want: ?[]u8 = null,
     ct_trust_asked: bool = false,
+    /// What the status bar says about the analysis (the loop resets the bar every frame, so this is kept here).
+    ct_say: [200]u8 = undefined,
+    ct_say_len: usize = 0,
+    ct_say_until_ms: u64 = 0,
+    ct_marked_gen: u64 = std.math.maxInt(u64),
+    ct_marked_doc: ?*ide.documents.Doc = null,
     terminal_panel: *zigui.dock.Panel = undefined,
     files_panel: *zigui.dock.Panel = undefined,
     search_panel: *zigui.dock.Panel = undefined,
@@ -376,22 +382,53 @@ const App = struct {
 
     // ---- comptime analysis (hover facts from zigct) ----
 
+    /// A line for the status bar, kept for a few seconds (longer while a run is going).
+    fn comptimeSay(self: *App, comptime fmt: []const u8, args: anytype) void {
+        const text = std.fmt.bufPrint(&self.ct_say, fmt, args) catch self.ct_say[0..0];
+        self.ct_say_len = text.len;
+        self.ct_say_until_ms = self.ui.now_ms + 8000;
+        std.log.warn("{s}", .{text});
+    }
+
+    /// The comptime line while it is current ("" otherwise).
+    fn comptimeStatus(self: *App) []const u8 {
+        if (self.ct_say_len == 0) return "";
+        const running = if (self.ct_service) |s| s.busy() else false;
+        if (!running and self.ui.now_ms > self.ct_say_until_ms) return "";
+        return self.ct_say[0..self.ct_say_len];
+    }
+
+    /// Underline the analyzed names of the active document when the answers or the document changed.
+    fn markComptime(self: *App, force: bool) void {
+        const svc = self.ct_service orelse return;
+        const d = self.docs.active() orelse return;
+        if (!force and self.ct_marked_gen == svc.generation and self.ct_marked_doc == d) return;
+        self.ct_marked_gen = svc.generation;
+        self.ct_marked_doc = d;
+        if (!std.mem.endsWith(u8, d.path, ".zig")) return;
+        const abs = self.docAbs(d.path) orelse return;
+        defer self.gpa.free(abs);
+        const src = self.docSource(d) orelse return;
+        defer self.gpa.free(src);
+        ide.comptime_hover.mark(self.gpa, svc, d.editor, abs, src);
+    }
+
     /// Create the service and the module-graph reader on first use. False (with a status) when
     /// zigct or the Zig library directory is missing.
     fn ensureComptime(self: *App) bool {
         if (self.ct_service != null) return true;
         if (!std.mem.eql(u8, self.zig_version, "0.17.0")) {
-            self.setStatus("comptime analysis needs Zig 0.17.0 (see Zig > Switch Zig Version)", .{});
+            self.comptimeSay("comptime analysis needs Zig 0.17.0 (see Zig > Switch Zig Version)", .{});
             return false;
         }
         const ct = ide.dap_zigct.find(self.gpa, self.io, self.environ) orelse {
-            self.setStatus("comptime analysis needs zigct: use Zig > Build Comptime Debugger", .{});
+            self.comptimeSay("comptime analysis needs zigct: use Zig > Build Comptime Debugger", .{});
             return false;
         };
         defer self.gpa.free(ct);
         const home = self.homeDir();
         if (home.len == 0 or self.zig_lib_dir.len == 0) {
-            self.setStatus("comptime analysis: cannot tell where Zig's lib directory is", .{});
+            self.comptimeSay("comptime analysis: cannot tell where Zig's lib directory is", .{});
             return false;
         }
         const a = self.ct_arena.allocator();
@@ -440,9 +477,9 @@ const App = struct {
     /// and, for a project with a build, reading its module graph); hover then shows the answers.
     fn analyzeComptime(self: *App) void {
         const s = self.loaded.settings;
-        if (s.comptime_analysis == .off) return self.setStatus("comptime analysis is off (comptime.analysis in the settings)", .{});
-        const d = self.docs.active() orelse return self.setStatus("open a .zig file to analyze", .{});
-        if (!std.mem.endsWith(u8, d.path, ".zig")) return self.setStatus("this is not a .zig file", .{});
+        if (s.comptime_analysis == .off) return self.comptimeSay("comptime analysis is off (comptime.analysis in the settings)", .{});
+        const d = self.docs.active() orelse return self.comptimeSay("open a .zig file to analyze", .{});
+        if (!std.mem.endsWith(u8, d.path, ".zig")) return self.comptimeSay("this is not a .zig file", .{});
         if (!self.ensureComptime()) return;
         const svc = self.ct_service.?;
         svc.setMode(s.comptime_analysis);
@@ -457,15 +494,15 @@ const App = struct {
         if (self.ct_want) |w| self.gpa.free(w);
         self.ct_want = abs;
         self.ct_graph.?.ensure(self.ui.now_ms);
-        self.setStatus("comptime analysis: working...", .{});
+        self.comptimeSay("comptime analysis: working...", .{});
         self.pollComptime();
     }
 
     fn onComptimeTrust(self: *App, text: []const u8) void {
         const t = std.mem.trim(u8, text, " \t");
-        if (!std.ascii.eqlIgnoreCase(t, "yes")) return self.setStatus("comptime analysis stays off for this project", .{});
+        if (!std.ascii.eqlIgnoreCase(t, "yes")) return self.comptimeSay("comptime analysis stays off for this project", .{});
         ide.comptime_trust.setTrusted(self.gpa, self.io, self.environ, self.project.root, true) catch |err| {
-            return self.setStatus("could not remember the choice: {s}", .{@errorName(err)});
+            return self.comptimeSay("could not remember the choice: {s}", .{@errorName(err)});
         };
         if (self.ct_service) |svc| svc.setTrusted(true);
         self.analyzeComptime();
@@ -473,11 +510,12 @@ const App = struct {
 
     fn pollComptime(self: *App) void {
         const svc = self.ct_service orelse return;
+        self.markComptime(false);
         const graph = self.ct_graph.?;
         if (graph.poll(self.ui.now_ms) and graph.state == .failed) {
             if (self.ct_want) |w| self.gpa.free(w);
             self.ct_want = null;
-            self.setStatus("comptime analysis: could not read the build's module graph", .{});
+            self.comptimeSay("comptime analysis: could not read the build's module graph", .{});
         }
         if (self.ct_want != null and graph.state == .ready) {
             const path = self.ct_want.?;
@@ -492,19 +530,20 @@ const App = struct {
                 defer self.gpa.free(src);
                 if (svc.request(path, src)) |r| {
                     switch (r) {
-                        .cached => self.setStatus("comptime analysis: up to date", .{}),
-                        .nothing => self.setStatus("comptime analysis: nothing to analyze in this file", .{}),
+                        .cached => self.comptimeSay("comptime analysis: up to date", .{}),
+                        .nothing => self.comptimeSay("comptime analysis: nothing to analyze in this file", .{}),
                         else => {},
                     }
                 } else |err| switch (err) {
-                    error.NoModuleGraph => self.setStatus("comptime analysis: this file is not in the build's root module (dependency modules are not supported yet)", .{}),
-                    else => self.setStatus("comptime analysis: {s}", .{@errorName(err)}),
+                    error.NoModuleGraph => self.comptimeSay("comptime analysis: this file is not in the build's root module (dependency modules are not supported yet)", .{}),
+                    else => self.comptimeSay("comptime analysis: {s}", .{@errorName(err)}),
                 }
             };
         }
         if (svc.poll()) {
+            self.markComptime(true);
             const st = svc.status;
-            self.setStatus("comptime analysis: {d} answers in {d} ms{s}", .{ svc.store.count(), st.last_ms, if (st.last_unanswered > 0) " (some declarations could not be evaluated)" else "" });
+            self.comptimeSay("comptime analysis done ({d} ms): underlined names have answers, hover them{s}", .{ st.last_ms, if (st.last_unanswered > 0) "; some declarations could not be evaluated" else "" });
         }
     }
 
@@ -1295,7 +1334,7 @@ const App = struct {
         self.terminal.poll();
         self.designer.poll();
         const doc_msg = self.docs.statusText();
-        const msg = if (doc_msg.len > 0) doc_msg else if (self.files.statusText().len > 0) self.files.statusText() else if (self.designer.problemText().len > 0) self.designer.problemText() else self.lsp.statusText();
+        const msg = if (doc_msg.len > 0) doc_msg else if (self.comptimeStatus().len > 0) self.comptimeStatus() else if (self.files.statusText().len > 0) self.files.statusText() else if (self.designer.problemText().len > 0) self.designer.problemText() else self.lsp.statusText();
         if (!std.mem.eql(u8, msg, self.status.props.text.bytes)) self.status.setText(msg) catch {};
     }
 };
@@ -1693,7 +1732,7 @@ pub fn main(init: std.process.Init) !void {
     try hover.addProvider(app.watch.hoverProvider());
     app.ct_arena = std.heap.ArenaAllocator.init(gpa);
     defer app.comptimeShutdown();
-    app.ct_hover = .{ .gpa = gpa, .docs = app.docs, .project = &project, .service = &app.ct_service };
+    app.ct_hover = .{ .gpa = gpa, .docs = app.docs, .project = &project, .service = &app.ct_service, .mode = &app.loaded.settings.comptime_analysis };
     try hover.addProvider(app.ct_hover.provider());
     try dock.dockTab(problems_panel, output_panel);
     const tests_panel = try dock.addPanel("Tests");

@@ -222,9 +222,18 @@ pub const ZigCompleter = struct {
     }
 
     fn bufferFor(self: *ZigCompleter, ed: *CodeEditor) ?*zig_index.File {
+        return self.bufferAt(ed, null);
+    }
+
+    /// The buffer for completing after a dot at `caret`: the text is made to parse (see `patchForDot`).
+    fn bufferAt(self: *ZigCompleter, ed: *CodeEditor, caret: ?usize) ?*zig_index.File {
         const doc = &ed.core().doc;
-        const text = doc.textAlloc(self.gpa, 0, doc.len()) catch return null;
-        defer self.gpa.free(text);
+        const original = doc.textAlloc(self.gpa, 0, doc.len()) catch return null;
+        defer self.gpa.free(original);
+        var patched: ?[]u8 = null;
+        defer if (patched) |x| self.gpa.free(x);
+        if (caret) |c| patched = patchForDot(self.gpa, original, c) catch null;
+        const text = patched orelse original;
         const hash = std.hash.Wyhash.hash(0, text);
         if (self.cached != null and self.cached_editor == ed and self.cached_hash == hash) return self.cached;
         self.dropCache();
@@ -335,8 +344,12 @@ pub const ZigCompleter = struct {
         if (req.afterDot()) {
             var segs: [8][]const u8 = undefined;
             const path = dottedPath(req.line_before, &segs) orelse return;
-            if (!self.index.membersOfAt(file, path, req.word_start, &members)) return;
+            // `value.` in the middle of code does not parse (`b.` then the next statement): complete on a repaired copy.
+            const dotted = self.bufferAt(req.editor, req.word_start + req.prefix.len) orelse file;
+            if (!self.index.membersOfAt(dotted, path, req.word_start, &members)) return;
             for (members.items) |m| sink.add(.{ .label = m.name, .detail = m.detail, .tag = m.kind.tag() });
+            // The type was resolved: a server's global-list fallback must not be mixed in.
+            sink.claim();
             return;
         }
         if (req.prefix.len > 0 and req.prefix[0] == '@') {
@@ -350,6 +363,24 @@ pub const ZigCompleter = struct {
         for (primitives) |p| sink.add(.{ .label = p, .tag = "type" });
     }
 };
+
+/// `text` made to parse around an unfinished member access at `caret` (`b.` or `b.ap`): a name is
+/// put after a bare dot and a `;` where the statement does not continue. The text before `caret`
+/// keeps its offsets.
+pub fn patchForDot(gpa: std.mem.Allocator, text: []const u8, caret: usize) ![]u8 {
+    const c = @min(caret, text.len);
+    const bare = c > 0 and text[c - 1] == '.';
+    var next = c;
+    while (next < text.len and (text[next] == ' ' or text[next] == '\t' or text[next] == '\n' or text[next] == '\r')) next += 1;
+    const continues = next < text.len and std.mem.indexOfScalar(u8, ";),]}", text[next]) != null;
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, text[0..c]);
+    if (bare) try out.appendSlice(gpa, "_zigui_");
+    if (!continues) try out.append(gpa, ';');
+    try out.appendSlice(gpa, text[c..]);
+    return out.toOwnedSlice(gpa);
+}
 
 /// Byte ranges of the parameters in `text`, whose parameter list opens at
 /// `open` (the `(`): `{ "(a: u8, b: u8)", ... }` gives `a: u8` and `b: u8`.
@@ -431,6 +462,19 @@ fn dottedPath(before: []const u8, out: *[8][]const u8) ?[]const []const u8 {
 
 const testing = std.testing;
 const Rig = @import("../core/test_rig.zig").Rig;
+
+test "patchForDot repairs an unfinished member access" {
+    const a = std.testing.allocator;
+    const t1 = try patchForDot(a, "b.\nreturn x;", 2);
+    defer a.free(t1);
+    try std.testing.expectEqualStrings("b._zigui_;\nreturn x;", t1);
+    const t2 = try patchForDot(a, "f(b.)", 4);
+    defer a.free(t2);
+    try std.testing.expectEqualStrings("f(b._zigui_)", t2);
+    const t3 = try patchForDot(a, "b.ap\nreturn;", 4);
+    defer a.free(t3);
+    try std.testing.expectEqualStrings("b.ap;\nreturn;", t3);
+}
 
 test "dotted paths are read from the text before the cursor" {
     var segs: [8][]const u8 = undefined;

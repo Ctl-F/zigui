@@ -64,6 +64,14 @@ pub const Request = struct {
 pub const Sink = struct {
     arena: std.mem.Allocator,
     items: *std.ArrayListUnmanaged(Item),
+    /// Set by `claim`.
+    claimed: ?*bool = null,
+
+    /// The provider is sure of its answer (it resolved the type): items other providers offer
+    /// later for this request (a language server's) are ignored. Without this they are added.
+    pub fn claim(self: *Sink) void {
+        if (self.claimed) |c| c.* = true;
+    }
 
     pub fn add(self: *Sink, item: Item) void {
         const copy: Item = .{
@@ -98,6 +106,10 @@ pub const max_items = 200;
 const max_providers = 8;
 const words_limit = 1 << 20;
 
+fn endsWithDot(line_before: []const u8) bool {
+    return line_before.len > 0 and line_before[line_before.len - 1] == '.';
+}
+
 fn isWordChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
@@ -120,7 +132,36 @@ pub fn matchScore(prefix: []const u8, label: []const u8) ?u32 {
     return 2 + gaps + @as(u32, @intCast(@min(std.mem.indexOfScalar(u8, label, prefix[0]) orelse 0, 20)));
 }
 
-const Ranked = struct { item: Item, score: u32 };
+const Ranked = struct { item: Item, score: u32, group: u8 = 0 };
+
+/// Where a candidate sits in a list with nothing typed yet: fields, then functions, then the
+/// rest, keywords last.
+fn groupOf(tag: []const u8) u8 {
+    if (std.mem.eql(u8, tag, "field")) return 0;
+    if (std.mem.eql(u8, tag, "fn")) return 1;
+    if (std.mem.eql(u8, tag, "kw")) return 4;
+    if (tag.len == 0) return 3;
+    return 2;
+}
+
+fn lessCaseInsensitive(a: []const u8, b: []const u8) bool {
+    const n = @min(a.len, b.len);
+    for (a[0..n], b[0..n]) |x, y| {
+        const lx = std.ascii.toLower(x);
+        const ly = std.ascii.toLower(y);
+        if (lx != ly) return lx < ly;
+    }
+    return a.len < b.len;
+}
+
+/// Nothing typed yet: every candidate matches equally, so show them by kind (fields, functions,
+/// then the rest, keywords last) and alphabetically within a kind, not by length.
+fn rankLessUntyped(_: void, a: Ranked, b: Ranked) bool {
+    if (a.group != b.group) return a.group < b.group;
+    if (lessCaseInsensitive(a.item.label, b.item.label)) return true;
+    if (lessCaseInsensitive(b.item.label, a.item.label)) return false;
+    return std.mem.lessThan(u8, a.item.label, b.item.label);
+}
 
 fn rankLess(_: void, a: Ranked, b: Ranked) bool {
     if (a.score != b.score) return a.score < b.score;
@@ -147,6 +188,8 @@ pub const Completion = struct {
     /// subset; `row_items` maps a row to its item).
     row_items: std.ArrayListUnmanaged(u32) = .empty,
     attached: std.ArrayListUnmanaged(*CodeEditor) = .empty,
+    /// A provider claimed the current request: late offers are ignored.
+    exclusive: bool = false,
 
     pub fn create(ui: *Ui) !*Completion {
         const self = try ui.gpa.create(Completion);
@@ -210,6 +253,7 @@ pub const Completion = struct {
     pub fn offer(self: *Completion, ed: *CodeEditor, word_start: usize, items: []const Item) void {
         var w = self.wordAtCaret(ed) orelse return;
         if (w.start != word_start) return;
+        if (self.exclusive) return;
         _ = &w;
         var list: std.ArrayListUnmanaged(Item) = .empty;
         var sink: Sink = .{ .arena = self.arena.allocator(), .items = &list };
@@ -220,7 +264,7 @@ pub const Completion = struct {
         for (items) |it| sink.add(it);
         self.shown = list;
         self.editor = ed;
-        self.present(ed, w.prefix, w.start);
+        self.present(ed, w.prefix, w.start, endsWithDot(w.line_before));
     }
 
     const Word = struct { start: usize, prefix: []const u8, line_before: []const u8 };
@@ -245,10 +289,12 @@ pub const Completion = struct {
         self.shown = .empty;
         _ = self.arena.reset(.retain_capacity);
         const req: Request = .{ .editor = ed, .prefix = w.prefix, .word_start = w.start, .line_before = w.line_before, .explicit = explicit };
-        var sink: Sink = .{ .arena = self.arena.allocator(), .items = &self.shown };
+        var claimed = false;
+        var sink: Sink = .{ .arena = self.arena.allocator(), .items = &self.shown, .claimed = &claimed };
         for (self.providers[0..self.provider_n]) |p| p.complete(p.ctx, &req, &sink);
+        self.exclusive = claimed;
         if (self.words) self.addWords(ed, &req, &sink);
-        self.present(ed, w.prefix, w.start);
+        self.present(ed, w.prefix, w.start, endsWithDot(w.line_before));
     }
 
     /// Identifiers already in the buffer.
@@ -279,7 +325,7 @@ pub const Completion = struct {
     }
 
     /// Rank `shown` against `prefix` and (re)open the popup.
-    fn present(self: *Completion, ed: *CodeEditor, prefix: []const u8, word_start: usize) void {
+    fn present(self: *Completion, ed: *CodeEditor, prefix: []const u8, word_start: usize, after_dot: bool) void {
         var ranked: std.ArrayListUnmanaged(Ranked) = .empty;
         defer ranked.deinit(self.gpa);
         var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -291,10 +337,13 @@ pub const Completion = struct {
             if (std.mem.eql(u8, it.label, prefix)) continue;
             const gop = seen.getOrPut(self.gpa, it.label) catch continue;
             if (gop.found_existing) continue;
-            ranked.append(self.gpa, .{ .item = it, .score = score }) catch continue;
+            // After a dot only members can follow: a keyword there is a server's fallback to the
+            // global list.
+            if (after_dot and std.mem.eql(u8, it.tag, "kw")) continue;
+            ranked.append(self.gpa, .{ .item = it, .score = score, .group = groupOf(it.tag) }) catch continue;
         }
         if (ranked.items.len == 0) return self.hide();
-        std.mem.sort(Ranked, ranked.items, {}, rankLess);
+        if (prefix.len == 0) std.mem.sort(Ranked, ranked.items, {}, rankLessUntyped) else std.mem.sort(Ranked, ranked.items, {}, rankLess);
         const n = @min(ranked.items.len, max_items);
         var rows = self.gpa.alloc(popup.Row, n) catch return;
         defer self.gpa.free(rows);
@@ -501,4 +550,62 @@ test "providers, Ctrl+Space, dot triggers, narrowing and insert text" {
     prov.asked = 0;
     r.ui.textInput("zzz");
     try testing.expectEqual(@as(usize, 0), prov.asked);
+}
+
+const Mixed = struct {
+    fn complete(_: *Mixed, _: *const Request, sink: *Sink) void {
+        sink.add(.{ .label = "if", .tag = "kw" });
+        sink.add(.{ .label = "zeta", .tag = "fn" });
+        sink.add(.{ .label = "len", .tag = "const" });
+        sink.add(.{ .label = "beta", .tag = "field" });
+        sink.add(.{ .label = "alpha", .tag = "fn" });
+        sink.add(.{ .label = "Apple", .tag = "field" });
+        sink.add(.{ .label = "a", .tag = "" });
+    }
+};
+
+test "after a dot with nothing typed: fields, then functions, then the rest, alphabetically; keywords are dropped" {
+    const r = try Rig.init();
+    defer r.deinit();
+    const ed = try setup(r, "");
+    const comp = try Completion.create(&r.ui);
+    defer comp.destroy();
+    var prov: Mixed = .{};
+    try comp.addProvider(.bind(&prov, Mixed.complete));
+    try comp.attach(ed);
+    r.ui.textInput("info.");
+    try r.frame();
+    try testing.expect(comp.isOpen());
+    const want = [_][]const u8{ "Apple", "beta", "alpha", "zeta", "len", "a" };
+    try testing.expectEqual(want.len, comp.shown.items.len);
+    for (want, comp.shown.items) |w, it| try testing.expectEqualStrings(w, it.label);
+
+    // Typing a letter ranks by match again.
+    r.ui.textInput("l");
+    try r.frame();
+    try testing.expectEqualStrings("len", comp.shown.items[0].label);
+}
+
+const Claiming = struct {
+    fn complete(_: *Claiming, _: *const Request, sink: *Sink) void {
+        sink.add(.{ .label = "items", .tag = "field" });
+        sink.claim();
+    }
+};
+
+test "a claimed request ignores a server's late items" {
+    const r = try Rig.init();
+    defer r.deinit();
+    const ed = try setup(r, "");
+    const comp = try Completion.create(&r.ui);
+    defer comp.destroy();
+    var prov: Claiming = .{};
+    try comp.addProvider(.bind(&prov, Claiming.complete));
+    try comp.attach(ed);
+    r.ui.textInput("b.");
+    try r.frame();
+    try testing.expectEqual(@as(usize, 1), comp.shown.items.len);
+    comp.offer(ed, 2, &.{.{ .label = "junk", .tag = "const" }});
+    try testing.expectEqual(@as(usize, 1), comp.shown.items.len);
+    try testing.expectEqualStrings("items", comp.shown.items[0].label);
 }
