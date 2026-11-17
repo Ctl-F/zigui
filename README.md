@@ -493,7 +493,9 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   measurements. `ide/comptime_query.zig` runs one zigct process per batch of probes (blocking, for a
   worker thread; timeout and cancel; per-probe answers), `ide/comptime_probes.zig` finds the
   file-level constants worth asking about, and `ide/comptime_service.zig` ties them together behind
-  the mode and trust gate (one background job, latest request wins). No UI yet.
+  the mode and trust gate (one background job, latest request wins). Zig > Comptime: Analyze File
+  asks (trust prompt once per project) and hover then shows layout, fields and values of the file's
+  constants.
 - Performance panel (`ide/stats.zig`, `ide/stats_panel.zig`): the IDE's `main` allocates through a
   `CountingAllocator` (live/peak/allocations, atomic, all threads), draws record their cost in
   `FrameStats` (last 120 frames: average, p95, max), and per-buffer heap is an estimate from

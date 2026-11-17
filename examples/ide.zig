@@ -164,6 +164,14 @@ const App = struct {
     /// The Zig in use ("0.17.0") and its `lib` directory: the comptime debugger needs both.
     zig_version: []const u8 = "",
     zig_lib_dir: []const u8 = "",
+    /// Comptime analysis (see docs/comptime-analysis.html): created at the first request.
+    ct_service: ?*ide.comptime_service.Service = null,
+    ct_graph: ?*ide.comptime_args.GraphSource = null,
+    ct_arena: std.heap.ArenaAllocator = undefined,
+    ct_hover: ide.comptime_hover.Hover = undefined,
+    /// A file (absolute) waiting for the module graph before its probes are asked.
+    ct_want: ?[]u8 = null,
+    ct_trust_asked: bool = false,
     terminal_panel: *zigui.dock.Panel = undefined,
     files_panel: *zigui.dock.Panel = undefined,
     search_panel: *zigui.dock.Panel = undefined,
@@ -363,6 +371,141 @@ const App = struct {
         const text = ed.doc.textAlloc(self.gpa, 0, ed.doc.len()) catch return null;
         defer self.gpa.free(text);
         return self.gpa.dupeSentinel(u8, text, 0) catch null;
+    }
+
+
+    // ---- comptime analysis (hover facts from zigct) ----
+
+    /// Create the service and the module-graph reader on first use. False (with a status) when
+    /// zigct or the Zig library directory is missing.
+    fn ensureComptime(self: *App) bool {
+        if (self.ct_service != null) return true;
+        if (!std.mem.eql(u8, self.zig_version, "0.17.0")) {
+            self.setStatus("comptime analysis needs Zig 0.17.0 (see Zig > Switch Zig Version)", .{});
+            return false;
+        }
+        const ct = ide.dap_zigct.find(self.gpa, self.io, self.environ) orelse {
+            self.setStatus("comptime analysis needs zigct: use Zig > Build Comptime Debugger", .{});
+            return false;
+        };
+        defer self.gpa.free(ct);
+        const home = self.homeDir();
+        if (home.len == 0 or self.zig_lib_dir.len == 0) {
+            self.setStatus("comptime analysis: cannot tell where Zig's lib directory is", .{});
+            return false;
+        }
+        const a = self.ct_arena.allocator();
+        const root = a.dupe(u8, self.project.root) catch return false;
+        const ct_path = a.dupe(u8, ct) catch return false;
+        const graph = self.gpa.create(ide.comptime_args.GraphSource) catch return false;
+        graph.* = ide.comptime_args.GraphSource.init(self.gpa, self.io, .{
+            .project_root = root,
+            .zigct = ct_path,
+            .zig_lib_dir = a.dupe(u8, self.zig_lib_dir) catch return false,
+            .home = a.dupe(u8, home) catch return false,
+            .wake = sdl.wake,
+        });
+        const svc = self.gpa.create(ide.comptime_service.Service) catch return false;
+        const s = self.loaded.settings;
+        svc.* = ide.comptime_service.Service.init(self.gpa, self.io, .{
+            .zigct = ct_path,
+            .cache_dir = std.fmt.allocPrint(a, "{s}/.cache/zigui-ide/zigct/cache-query", .{home}) catch return false,
+            .project_root = root,
+            .args = graph.provider(),
+            .wake = sdl.wake,
+            .cap_bytes = @as(usize, s.comptime_cache_mb) * 1024 * 1024,
+            .timeout_ms = @as(u64, s.comptime_timeout_s) * 1000,
+        });
+        // A project without a build.zig runs none: nothing to ask the user.
+        svc.setTrusted(!self.project.hasBuildZig() or ide.comptime_trust.isTrusted(self.gpa, self.io, self.environ, root));
+        self.ct_graph = graph;
+        self.ct_service = svc;
+        return true;
+    }
+
+    fn comptimeShutdown(self: *App) void {
+        if (self.ct_service) |svc| {
+            svc.deinit();
+            self.gpa.destroy(svc);
+        }
+        if (self.ct_graph) |g| {
+            g.deinit();
+            self.gpa.destroy(g);
+        }
+        if (self.ct_want) |w| self.gpa.free(w);
+        self.ct_arena.deinit();
+    }
+
+    /// Comptime: Analyze File. Asks zigct about the file's declarations (after the trust check
+    /// and, for a project with a build, reading its module graph); hover then shows the answers.
+    fn analyzeComptime(self: *App) void {
+        const s = self.loaded.settings;
+        if (s.comptime_analysis == .off) return self.setStatus("comptime analysis is off (comptime.analysis in the settings)", .{});
+        const d = self.docs.active() orelse return self.setStatus("open a .zig file to analyze", .{});
+        if (!std.mem.endsWith(u8, d.path, ".zig")) return self.setStatus("this is not a .zig file", .{});
+        if (!self.ensureComptime()) return;
+        const svc = self.ct_service.?;
+        svc.setMode(s.comptime_analysis);
+        svc.store.setCap(@as(usize, s.comptime_cache_mb) * 1024 * 1024);
+        svc.cfg.timeout_ms = @as(u64, s.comptime_timeout_s) * 1000;
+        if (!svc.trusted) {
+            self.prompt.ask("Analyzing runs this project's build.zig. Only do that for a project you trust. Trust it? (yes/no):", "no", .bind(self, onComptimeTrust));
+            return;
+        }
+        _ = self.docs.saveAll(); // the compiler reads the files from disk
+        const abs = self.docAbs(d.path) orelse return;
+        if (self.ct_want) |w| self.gpa.free(w);
+        self.ct_want = abs;
+        self.ct_graph.?.ensure(self.ui.now_ms);
+        self.setStatus("comptime analysis: working...", .{});
+        self.pollComptime();
+    }
+
+    fn onComptimeTrust(self: *App, text: []const u8) void {
+        const t = std.mem.trim(u8, text, " \t");
+        if (!std.ascii.eqlIgnoreCase(t, "yes")) return self.setStatus("comptime analysis stays off for this project", .{});
+        ide.comptime_trust.setTrusted(self.gpa, self.io, self.environ, self.project.root, true) catch |err| {
+            return self.setStatus("could not remember the choice: {s}", .{@errorName(err)});
+        };
+        if (self.ct_service) |svc| svc.setTrusted(true);
+        self.analyzeComptime();
+    }
+
+    fn pollComptime(self: *App) void {
+        const svc = self.ct_service orelse return;
+        const graph = self.ct_graph.?;
+        if (graph.poll(self.ui.now_ms) and graph.state == .failed) {
+            if (self.ct_want) |w| self.gpa.free(w);
+            self.ct_want = null;
+            self.setStatus("comptime analysis: could not read the build's module graph", .{});
+        }
+        if (self.ct_want != null and graph.state == .ready) {
+            const path = self.ct_want.?;
+            self.ct_want = null;
+            defer self.gpa.free(path);
+            const d = for (self.docs.docs.items) |x| {
+                const abs = self.docAbs(x.path) orelse continue;
+                defer self.gpa.free(abs);
+                if (std.mem.eql(u8, abs, path)) break x;
+            } else null;
+            if (d) |doc| if (self.docSource(doc)) |src| {
+                defer self.gpa.free(src);
+                if (svc.request(path, src)) |r| {
+                    switch (r) {
+                        .cached => self.setStatus("comptime analysis: up to date", .{}),
+                        .nothing => self.setStatus("comptime analysis: nothing to analyze in this file", .{}),
+                        else => {},
+                    }
+                } else |err| switch (err) {
+                    error.NoModuleGraph => self.setStatus("comptime analysis: this file is not in the build's root module (dependency modules are not supported yet)", .{}),
+                    else => self.setStatus("comptime analysis: {s}", .{@errorName(err)}),
+                }
+            };
+        }
+        if (svc.poll()) {
+            const st = svc.status;
+            self.setStatus("comptime analysis: {d} answers in {d} ms{s}", .{ svc.store.count(), st.last_ms, if (st.last_unanswered > 0) " (some declarations could not be evaluated)" else "" });
+        }
     }
 
     /// Ctrl+F7: debug the `comptime` block under the cursor with zigct.
@@ -921,6 +1064,8 @@ const App = struct {
             self.zv.showSwitcher();
         } else if (eq(u8, name, "zig.install_version")) {
             self.zv.showInstaller();
+        } else if (eq(u8, name, "comptime.analyze")) {
+            self.analyzeComptime();
         } else if (eq(u8, name, "zig.build_zigct")) {
             self.buildZigct();
         } else if (eq(u8, name, "zig.install_zls")) {
@@ -1143,6 +1288,7 @@ const App = struct {
         self.gitp.poll();
         self.testp.poll();
         self.pollDebug();
+        self.pollComptime();
         self.watch.poll();
         self.docs.poll();
         self.lsp.poll();
@@ -1545,6 +1691,10 @@ pub fn main(init: std.process.Init) !void {
     defer app.watch.destroy();
     app.watch_ready = true;
     try hover.addProvider(app.watch.hoverProvider());
+    app.ct_arena = std.heap.ArenaAllocator.init(gpa);
+    defer app.comptimeShutdown();
+    app.ct_hover = .{ .gpa = gpa, .docs = app.docs, .project = &project, .service = &app.ct_service };
+    try hover.addProvider(app.ct_hover.provider());
     try dock.dockTab(problems_panel, output_panel);
     const tests_panel = try dock.addPanel("Tests");
     app.tests_panel = tests_panel;
@@ -1656,6 +1806,7 @@ pub fn main(init: std.process.Init) !void {
         .{ "debug.toggle_comptime_std", "Comptime: Step into the Standard Library" },
         .{ "debug.toggle_compile_error", "Comptime: Stop at Compile Errors" },
         .{ "zig.build_zigct", "Build Comptime Debugger (zigct)" },
+        .{ "comptime.analyze", "Comptime: Analyze File" },
         .{ "debug.toggle_breakpoint", "Toggle Breakpoint" },
         .{ "debug.breakpoint_condition", "Breakpoint Condition..." },
         .{ "debug.step_over", "Step Over" },
@@ -1768,6 +1919,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .label = "Switch Zig Version...", .command = "zig.switch_version" },
         .{ .label = "Install Zig Version...", .command = "zig.install_version" },
         .{ .label = "Install ZLS for This Zig Version", .command = "zig.install_zls" },
+        .{ .label = "Comptime: Analyze File", .command = "comptime.analyze" },
         .{ .label = "Build Comptime Debugger (zigct)", .command = "zig.build_zigct" },
         .{ .separator = true },
         .{ .label = "Install ZVM...", .command = "zig.install_zvm" },
