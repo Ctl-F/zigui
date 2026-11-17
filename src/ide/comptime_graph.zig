@@ -144,6 +144,45 @@ pub fn planWhole(a: std.mem.Allocator, compiles: []const Compile) !?Plan {
     return .{ .args = try out.toOwnedSlice(a), .files = &.{}, .module = c.modules[0].name };
 }
 
+/// Arguments for a query run about `target_abs` (see `comptime_query`): the first artifact whose
+/// root module's folder holds the file, with that root module's source replaced by the file
+/// itself. The file is then analyzed as the root, with the module's own settings and imports
+/// (`@import("dep")` still resolves), and its relative imports work as they do in the build; no
+/// file is written. Null when no artifact's root module holds the file (a file of a dependency
+/// module is not supported: it would need a wrapper file, as `plan` writes for the debugger).
+pub fn queryArgs(a: std.mem.Allocator, compiles: []const Compile, project_root: []const u8, target_abs: []const u8, zig_lib_dir: []const u8) !?[]const []const u8 {
+    for (compiles) |c| {
+        const root_mod = c.modules[0];
+        const root_abs = try absOf(a, project_root, root_mod.root);
+        const dir = std.fs.path.dirname(root_abs) orelse continue;
+        if (!inside(dir, target_abs) and !std.mem.eql(u8, root_abs, target_abs)) continue;
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        var first = true;
+        var i: usize = 0;
+        while (i < c.args.len) : (i += 1) {
+            const t = c.args[i];
+            switch (dropped(t)) {
+                .two => {
+                    i += 1;
+                    continue;
+                },
+                .one => continue,
+                .no => {},
+            }
+            if (first and std.mem.startsWith(u8, t, "-M")) {
+                first = false;
+                try out.append(a, try std.fmt.allocPrint(a, "-M{s}={s}", .{ root_mod.name, target_abs }));
+                continue;
+            }
+            try out.append(a, t);
+        }
+        try out.append(a, "--zig-lib-dir");
+        try out.append(a, try a.dupe(u8, zig_lib_dir));
+        return try out.toOwnedSlice(a);
+    }
+    return null;
+}
+
 /// A block inside a `test` is evaluated by analyzing like `zig test`, which only takes the tests of
 /// the artifact's own (root) module: the file must belong to it.
 pub const TestError = error{TestNotInRootModule};
@@ -265,6 +304,26 @@ test "the artifact's modules are read; the build script's own runner is left out
     try testing.expectEqualStrings("mylib/src/mylib.zig", cs[0].modules[1].root);
     // `--dep mylib` and `-Odebug` belong to the root module.
     try testing.expectEqual(@as(usize, 3), cs[0].modules[0].group.len);
+}
+
+test "queryArgs makes the file the root of the artifact's root module and keeps its settings" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cs = try parse(a, sample);
+    const args = (try queryArgs(a, cs, "/proj", "/proj/src/util.zig", "/lib")).?;
+    var joined: std.ArrayListUnmanaged(u8) = .empty;
+    for (args) |t| {
+        try joined.appendSlice(a, t);
+        try joined.append(a, ' ');
+    }
+    const s = joined.items;
+    try testing.expect(std.mem.indexOf(u8, s, "-Odebug --dep mylib -Mroot=/proj/src/util.zig") != null or std.mem.indexOf(u8, s, "--dep mylib -Mroot=/proj/src/util.zig") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "-Mmylib=mylib/src/mylib.zig") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "--listen") == null);
+    try testing.expect(std.mem.endsWith(u8, s, "--zig-lib-dir /lib "));
+    // A file outside the root module's folder has no plan here.
+    try testing.expect((try queryArgs(a, cs, "/proj", "/proj/mylib/src/helpers.zig", "/lib")) == null);
 }
 
 test "a block in the root module: the root is replaced by a wrapper and zct_target gets the module's settings" {

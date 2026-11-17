@@ -31,6 +31,7 @@ const adapters = @import("dap/adapters.zig");
 const zigct = @import("dap/zigct.zig");
 const comptime_scan = @import("comptime_scan.zig");
 const comptime_graph = @import("comptime_graph.zig");
+const comptime_args = @import("comptime_args.zig");
 const builtin = @import("builtin");
 const session_mod = @import("dap/session.zig");
 const Session = session_mod.Session;
@@ -382,18 +383,9 @@ pub const Debugger = struct {
 
     /// Where the graph of the current build files is kept (null when it cannot be told).
     fn graphCachePath(self: *Debugger, home: []const u8) ?[]u8 {
-        var h = std.hash.Wyhash.init(0);
-        h.update(self.project.root);
-        for ([_][]const u8{ "build.zig", "build.zig.zon" }) |f| {
-            const bytes = self.project.readFile(self.gpa, f, 4 * 1024 * 1024) catch continue;
-            defer self.gpa.free(bytes);
-            h.update(f);
-            h.update(bytes);
-        }
         const ct = zigct.find(self.gpa, self.io, self.environ) orelse return null;
         defer self.gpa.free(ct);
-        h.update(ct);
-        return std.fmt.allocPrint(self.gpa, "{s}/.cache/zigui-ide/zigct/graph/{x}.txt", .{ home, h.final() }) catch null;
+        return comptime_args.graphCachePath(self.gpa, self.io, self.project.root, ct, home);
     }
 
     fn readGraphCache(self: *Debugger, home: []const u8) ?[]u8 {
