@@ -54,6 +54,7 @@
       ["git.html", "Git panel"],
       ["tests.html", "Tests panel"],
       ["debugging.html", "Debugging"],
+      ["comptime-analysis.html", "Comptime analysis"],
       ["performance.html", "Performance panel"],
       ["designer.html", "UI designer and handlers"],
       ["settings.html", "Settings, keys, sessions"],

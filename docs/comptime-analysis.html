@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Comptime analysis - zigui</title><link rel="stylesheet" href="style.css"></head>
+<body data-root=""><nav id="nav"></nav><main>
+<h1>Comptime analysis (in progress)</h1>
+<p>The compiler can say what a comptime-generated type looks like (<code>std.ArrayList(u32)</code>, a <code>fn Foo(comptime T: type) type</code>, a tagged union built by a generator) without anyone stepping through it. The IDE asks <code>zigct</code> (the patched compiler of the <a href="debugging.html">comptime debugger</a>) and keeps the answers. <b>Status:</b> the compiler side (query mode) and the IDE's data layer exist; the query runner, hover, the generated-type view and completion do not yet. This page describes what is there.</p>
+<h2>Settings and trust</h2>
+<pre><code>.comptime_analysis = "on_demand",   // "off" | "on_demand" | "live"
+.comptime_cache_mb = 2,             // facts of this project (memory and disk)
+.comptime_std_cache_mb = 2,         // facts about std, shared by every project
+.comptime_timeout_s = 120,          // a query run is stopped after this long
+.comptime_live_delay_ms = 800,      // live mode: wait this long after the last edit</code></pre>
+<ul>
+<li><b>off</b>: nothing runs, nothing is read or written, no UI.</li>
+<li><b>on_demand</b> (the default): only an explicit command or a hover asks.</li>
+<li><b>live</b>: also after edits, throttled and cancelled by the next edit. It is not the default until measurements say it is cheap enough: a probe's cost follows how much of <em>your</em> code it makes the compiler analyze (about 0.6 s for a std generic, about 10 s for a big project type on a Debug zigct).</li>
+</ul>
+<p>The settings never change themselves: slow runs only produce a warning that recommends <code>on_demand</code> or <code>off</code>.</p>
+<p><b>Trusting a project.</b> Finding a project's module graph runs its <code>build.zig</code>, which is arbitrary code, so nothing starts for a project until you trust it. The choice is remembered per project folder in <code>~/.config/zigui-ide/trusted_projects.txt</code> (one absolute path per line), never inside the project: a repository cannot trust itself by shipping the file. Another path to the same folder (a symlink) asks again. API: <code>ide.comptime_trust.isTrusted / setTrusted</code>.</p>
+<h2>What a fact is</h2>
+<p><code>ide.comptime_facts</code> parses the events zigct sends (<code>zigct/fact</code>, <code>zigct/deps</code>; see <code>tools/zigct/README.md</code>) into an <code>Entry</code>:</p>
+<ul>
+<li>a <code>Fact</code>: for a type its name as the compiler writes it, kind, size, alignment, layout, fields (type, byte offset, default, comptime), public declaration names and where it was declared; for any other value its type and text; for a failure the compile error's message;</li>
+<li>the <b>dependencies</b>: the declarations, namespaces and files the compiler read to produce it, with the compiler's source hash of each declaration;</li>
+<li>a fingerprint (content hash) of every file those dependencies live in.</li>
+</ul>
+<h2>The cache</h2>
+<p><code>Store</code> keeps entries by (environment hash, file, expression). An entry is <b>fresh</b> while the files it read still hash the same; <code>lookup</code> returns stale entries too, marked, so the editor can show the old answer at once and ask again (stale-while-revalidate). Undoing an edit makes an entry fresh again, since the fingerprint is the content. This is the coarse rule on purpose (a file, not a declaration): it is always correct, and the per-declaration data is already in the entry for refining it. <code>FileHasher</code> remembers hashes by size and modification time, and takes overrides, so the editor can fingerprint an unsaved buffer instead of the file on disk.</p>
+<p>The store counts its bytes and drops the least recently used entries past its cap (<code>setCap</code> applies a changed setting at once), never the entry just added.</p>
+<h2>Not done yet</h2>
+<p>The query runner (zigct as a managed process: batching, cancel, timeout, memory limit), probe discovery in the editor, the persistent on-disk cache, hover, &ldquo;Show generated type&rdquo;, completion after <code>.</code> on a generated type, unsaved-edit overlay, the Comptime panel.</p>
+</main><script src="nav.js"></script></body></html>

@@ -22,6 +22,16 @@ const Project = @import("project.zig").Project;
 pub const project_settings = ".zigide/settings.zon";
 pub const project_keymap = ".zigide/keybindings.keymap";
 
+/// How the IDE asks the compiler about comptime-generated types (see comptime_facts.zig).
+pub const ComptimeMode = enum {
+    /// Nothing runs, nothing is read or written, no UI.
+    off,
+    /// Only on an explicit command or a hover.
+    on_demand,
+    /// Also after edits (throttled, cancelled by the next edit).
+    live,
+};
+
 pub const Settings = struct {
     /// Em size of the interface text; 0 keeps the theme's.
     ui_font_size: f32 = 0,
@@ -51,6 +61,17 @@ pub const Settings = struct {
     index_dependencies: bool = true,
     /// Reopen the files and panel layout of the last session.
     restore_session: bool = true,
+    /// Ask zigct what comptime-generated types look like (hover, generated-type view). Needs the
+    /// project to be trusted first (comptime_trust.zig): the module graph runs `build.zig`.
+    comptime_analysis: ComptimeMode = .on_demand,
+    /// Memory and disk budget of the per-project fact cache, in MB.
+    comptime_cache_mb: u32 = 2,
+    /// The same for facts about the standard library (shared by all projects).
+    comptime_std_cache_mb: u32 = 2,
+    /// A query run is stopped after this many seconds (generous while the numbers are collected).
+    comptime_timeout_s: u32 = 120,
+    /// `live` mode: wait this long after the last edit before asking.
+    comptime_live_delay_ms: u32 = 800,
     /// How many keys of the files were not understood.
     problems: u32 = 0,
 
@@ -102,6 +123,14 @@ pub const Settings = struct {
         } else if (eq(u8, name, "build_watch")) {
             if (v != .bool) return false;
             self.build_watch = v.bool;
+        } else if (eq(u8, name, "comptime_analysis")) {
+            if (v != .string) return false;
+            self.comptime_analysis = std.meta.stringToEnum(ComptimeMode, v.string) orelse return false;
+        } else if (eq(u8, name, "comptime_cache_mb") or eq(u8, name, "comptime_std_cache_mb") or eq(u8, name, "comptime_timeout_s") or eq(u8, name, "comptime_live_delay_ms")) {
+            const n = num(v) orelse return false;
+            if (n < 0 or n > 1_000_000) return false;
+            const x: u32 = @intFromFloat(n);
+            if (eq(u8, name, "comptime_cache_mb")) self.comptime_cache_mb = x else if (eq(u8, name, "comptime_std_cache_mb")) self.comptime_std_cache_mb = x else if (eq(u8, name, "comptime_timeout_s")) self.comptime_timeout_s = x else self.comptime_live_delay_ms = x;
         } else if (eq(u8, name, "zigct_optimize")) {
             if (v != .string) return false;
             const ok = eq(u8, v.string, "Debug") or eq(u8, v.string, "ReleaseSafe") or eq(u8, v.string, "ReleaseFast");
@@ -151,6 +180,12 @@ pub const template =
     \\    .debug_adapter_path = "",
     \\    // How zigct, the comptime debugger, is built: "Debug", "ReleaseSafe" or "ReleaseFast".
     \\    .zigct_optimize = "Debug",
+    \\    // Comptime analysis (zigct): "off", "on_demand" or "live". The project must be trusted first (it runs build.zig).
+    \\    .comptime_analysis = "on_demand",
+    \\    .comptime_cache_mb = 2,
+    \\    .comptime_std_cache_mb = 2,
+    \\    .comptime_timeout_s = 120,
+    \\    .comptime_live_delay_ms = 800,
     \\    // Reopen the last session's files and layout at startup.
     \\    .restore_session = true,
     \\    // Read at startup: the Zig language server ("" = $ZIGUI_ZLS or zls) and the terminal's shell ("" = $SHELL).
@@ -267,6 +302,21 @@ test "settings apply over defaults; bad keys and values are counted, not fatal" 
     t.apply(arena.allocator(), ".{ .tab_width = 0 }");
     try testing.expectEqual(@as(u32, 4), t.tab_width);
     try testing.expectEqual(@as(u32, 1), t.problems);
+}
+
+test "comptime analysis settings: mode names, numbers, bad values counted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var s: Settings = .{};
+    try testing.expectEqual(ComptimeMode.on_demand, s.comptime_analysis);
+    s.apply(arena.allocator(), ".{ .comptime_analysis = \"live\", .comptime_cache_mb = 8, .comptime_timeout_s = 30 }");
+    try testing.expectEqual(ComptimeMode.live, s.comptime_analysis);
+    try testing.expectEqual(@as(u32, 8), s.comptime_cache_mb);
+    try testing.expectEqual(@as(u32, 30), s.comptime_timeout_s);
+    try testing.expectEqual(@as(u32, 0), s.problems);
+    s.apply(arena.allocator(), ".{ .comptime_analysis = \"sometimes\", .comptime_cache_mb = -1 }");
+    try testing.expectEqual(ComptimeMode.live, s.comptime_analysis);
+    try testing.expectEqual(@as(u32, 2), s.problems);
 }
 
 test "the template parses cleanly with no problems" {

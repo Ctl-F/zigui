@@ -484,6 +484,13 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   (the default report has none in most builds); `ZIGUI_STATS_LOG=MS` logs heap/resident memory from the
   real loop; scripts have `stats LABEL`. `SymbolIndex.run` freed everything but the planner's roots list
   (168 bytes per index run); a planner test with the leak-checking allocator now guards it.
+- Comptime analysis (in progress; `NOTES/comptime-analysis-spike.md`): zigct's query mode answers
+  declarations with facts (layout, fields with offsets, public declarations, values, errors) and the
+  dependencies each answer read; `ide/comptime_facts.zig` caches them (fresh while the files the
+  answer came from keep their content hash, stale entries still returned, LRU byte cap) and
+  `ide/comptime_trust.zig` remembers per project, in the user's config dir (never in the project),
+  that its `build.zig` may be run. `comptime_analysis` defaults to `on_demand`; `live` waits for
+  measurements. No runner or UI yet.
 - Performance panel (`ide/stats.zig`, `ide/stats_panel.zig`): the IDE's `main` allocates through a
   `CountingAllocator` (live/peak/allocations, atomic, all threads), draws record their cost in
   `FrameStats` (last 120 frames: average, p95, max), and per-buffer heap is an estimate from
