@@ -34,6 +34,8 @@
 <li>The cache directory is private to query runs, because debugger runs write ZIR with extra markers.</li>
 <li>No memory limit yet: a compiler maps address space freely, so a limit would be measured on resident memory (about 100&ndash;230 MB so far) before it is set.</li>
 </ul>
+<h2>Probe discovery</h2>
+<p><code>comptime_probes.find</code> parses a file with <code>std.zig.Ast</code> and lists its file-level constants as probes: name, byte range, line, whether it is <code>pub</code>, and what the initializer looks like (<code>call</code> such as <code>Pair(u32)</code>, <code>container</code> such as <code>struct {...}</code>, or <code>other</code>). The probe&rsquo;s expression is just its name, evaluated in the file&rsquo;s own scope. <code>@import</code>, <code>@cImport</code> and <code>@embedFile</code> constants, functions, variables and tests are left out, and a file that does not parse has no probes. <code>at</code> finds the probe under the caret.</p>
 <h2>Not done yet</h2>
-<p>Probe discovery in the editor, the persistent on-disk cache, hover, &ldquo;Show generated type&rdquo;, completion after <code>.</code> on a generated type, unsaved-edit overlay, the trust prompt, the Comptime panel, a memory limit.</p>
+<p>The persistent on-disk cache, hover, &ldquo;Show generated type&rdquo;, completion after <code>.</code> on a generated type, unsaved-edit overlay, the trust prompt, the Comptime panel, a memory limit.</p>
 </main><script src="nav.js"></script></body></html>
