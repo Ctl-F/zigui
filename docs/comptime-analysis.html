@@ -26,6 +26,14 @@
 <h2>The cache</h2>
 <p><code>Store</code> keeps entries by (environment hash, file, expression). An entry is <b>fresh</b> while the files it read still hash the same; <code>lookup</code> returns stale entries too, marked, so the editor can show the old answer at once and ask again (stale-while-revalidate). Undoing an edit makes an entry fresh again, since the fingerprint is the content. This is the coarse rule on purpose (a file, not a declaration): it is always correct, and the per-declaration data is already in the entry for refining it. <code>FileHasher</code> remembers hashes by size and modification time, and takes overrides, so the editor can fingerprint an unsaved buffer instead of the file on disk.</p>
 <p>The store counts its bytes and drops the least recently used entries past its cap (<code>setCap</code> applies a changed setting at once), never the entry just added.</p>
+<h2>The query runner</h2>
+<p><code>comptime_query.run</code> answers a batch of expressions about one file in a single zigct process: it starts <code>zigct dap-comptime</code>, does the handshake with <code>query: true</code> and the probe functions injected at the end of the file, collects the <code>zigct/fact</code> and <code>zigct/deps</code> events, and returns one result per expression, in order, as a cache <code>Entry</code>. It blocks, so a worker thread calls it; the module graph (<code>args</code>), the trust check and the store are the caller's.</p>
+<ul>
+<li>An expression zigct could not even parse or resolve names for (an undeclared identifier) has no answer (<code>null</code>; the compiler's text is in <code>stderr</code>). A compile error <em>inside</em> the expression is an answer of kind <code>failed</code>.</li>
+<li>A wall-clock <code>timeout_ms</code> (the <code>comptime.timeout_s</code> setting) and a <code>cancel</code> flag end the run; whatever arrived before is still returned, with <code>outcome</code> saying why.</li>
+<li>The cache directory is private to query runs, because debugger runs write ZIR with extra markers.</li>
+<li>No memory limit yet: a compiler maps address space freely, so a limit would be measured on resident memory (about 100&ndash;230 MB so far) before it is set.</li>
+</ul>
 <h2>Not done yet</h2>
-<p>The query runner (zigct as a managed process: batching, cancel, timeout, memory limit), probe discovery in the editor, the persistent on-disk cache, hover, &ldquo;Show generated type&rdquo;, completion after <code>.</code> on a generated type, unsaved-edit overlay, the Comptime panel.</p>
+<p>Probe discovery in the editor, the persistent on-disk cache, hover, &ldquo;Show generated type&rdquo;, completion after <code>.</code> on a generated type, unsaved-edit overlay, the trust prompt, the Comptime panel, a memory limit.</p>
 </main><script src="nav.js"></script></body></html>

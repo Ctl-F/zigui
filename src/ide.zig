@@ -48,6 +48,7 @@ pub const dap_zigct = @import("ide/dap/zigct.zig");
 pub const comptime_scan = @import("ide/comptime_scan.zig");
 pub const comptime_facts = @import("ide/comptime_facts.zig");
 pub const comptime_trust = @import("ide/comptime_trust.zig");
+pub const comptime_query = @import("ide/comptime_query.zig");
 pub const comptime_graph = @import("ide/comptime_graph.zig");
 pub const debugger = @import("ide/debugger.zig");
 pub const debug_marks = @import("ide/debug_marks.zig");

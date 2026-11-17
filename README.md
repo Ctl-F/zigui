@@ -490,7 +490,8 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   answer came from keep their content hash, stale entries still returned, LRU byte cap) and
   `ide/comptime_trust.zig` remembers per project, in the user's config dir (never in the project),
   that its `build.zig` may be run. `comptime_analysis` defaults to `on_demand`; `live` waits for
-  measurements. No runner or UI yet.
+  measurements. `ide/comptime_query.zig` runs one zigct process per batch of probes (blocking, for a
+  worker thread; timeout and cancel; per-probe answers). No UI yet.
 - Performance panel (`ide/stats.zig`, `ide/stats_panel.zig`): the IDE's `main` allocates through a
   `CountingAllocator` (live/peak/allocations, atomic, all threads), draws record their cost in
   `FrameStats` (last 120 frames: average, p95, max), and per-buffer heap is an estimate from
