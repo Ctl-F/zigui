@@ -231,3 +231,80 @@ test "the graph cache path depends on the build files" {
     defer testing.allocator.free(p2);
     try testing.expect(!std.mem.eql(u8, p1, p2));
 }
+
+test "end to end: a project with a build.zig, its graph read by zigct, a declaration answered" {
+    const gpa = testing.allocator;
+    var env = try testing.environ.createMap(gpa);
+    defer env.deinit();
+    const zigct = @import("dap/zigct.zig");
+    const ct = zigct.find(gpa, testing.io, &env) orelse return error.SkipZigTest;
+    defer gpa.free(ct);
+    const home = env.get("HOME") orelse return error.SkipZigTest;
+    const lib = try std.fmt.allocPrint(gpa, "{s}/.zvm/{s}/lib", .{ home, zigct.version });
+    defer gpa.free(lib);
+    std.Io.Dir.cwd().access(testing.io, lib, .{}) catch return error.SkipZigTest;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "src");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "build.zig", .data =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    const exe = b.addExecutable(.{
+        \\        .name = "t",
+        \\        .root_module = b.createModule(.{
+        \\            .root_source_file = b.path("src/main.zig"),
+        \\            .target = b.standardTargetOptions(.{}),
+        \\        }),
+        \\    });
+        \\    b.installArtifact(exe);
+        \\}
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "src/main.zig", .data =
+        \\const std = @import("std");
+        \\const util = @import("util.zig");
+        \\pub fn main() void { _ = util.Pair32; }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "src/util.zig", .data =
+        \\fn Pair(comptime T: type) type { return struct { a: T, b: u8 = 1 }; }
+        \\pub const Pair32 = Pair(u32);
+    });
+    const cwd = try std.process.currentPathAlloc(testing.io, gpa);
+    defer gpa.free(cwd);
+    const root = try std.fmt.allocPrint(gpa, "{s}/.zig-cache/tmp/{s}", .{ cwd, tmp.sub_path });
+    defer gpa.free(root);
+    const fake_home = try std.fmt.allocPrint(gpa, "{s}/fake-home", .{root});
+    defer gpa.free(fake_home);
+
+    var graph = GraphSource.init(gpa, testing.io, .{ .project_root = root, .zigct = ct, .zig_lib_dir = lib, .home = fake_home });
+    defer graph.deinit();
+    graph.ensure(0);
+    try testing.expectEqual(State.loading, graph.state);
+    var now: u64 = 0;
+    while (graph.state == .loading and now < 240_000) : (now += 20) {
+        _ = graph.poll(now);
+        std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
+    }
+    try testing.expectEqual(State.ready, graph.state);
+
+    const cache = try std.fmt.allocPrint(gpa, "{s}/qcache", .{root});
+    defer gpa.free(cache);
+    var svc = service.Service.init(gpa, testing.io, .{ .zigct = ct, .cache_dir = cache, .project_root = root, .args = graph.provider(), .timeout_ms = 240_000 });
+    defer svc.deinit();
+    svc.setTrusted(true);
+    const util_path = try std.fmt.allocPrint(gpa, "{s}/src/util.zig", .{root});
+    defer gpa.free(util_path);
+    const src = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, util_path, gpa, .limited(1 << 20), .of(u8), 0);
+    defer gpa.free(src);
+    try testing.expectEqual(service.RequestResult.started, try svc.request(util_path, src));
+    var n: u32 = 0;
+    while (svc.busy() and n < 100_000) : (n += 1) {
+        _ = svc.poll();
+        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+    }
+    const hit = svc.lookup(util_path, "Pair32") orelse return error.TestUnexpectedResult;
+    try testing.expect(hit.fresh);
+    try testing.expectEqual(@as(u64, 8), hit.entry.fact.size);
+    try testing.expectEqual(@as(usize, 2), hit.entry.fact.fields.len);
+}
