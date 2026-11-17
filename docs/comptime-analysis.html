@@ -46,6 +46,13 @@
 <li><b>Dotted underline</b> under every constant the compiler has answered about: teal when the answer is current, grey when the file was saved with changes since (analyze again to refresh).</li>
 <li><b>Hover</b> on an underlined name shows the answer. Hover on a constant that has not been analyzed says so and names the command (&ldquo;comptime: not analyzed yet&rdquo;), so you can tell it is available.</li>
 </ul>
+<h2>Member completion from the compiler</h2>
+<p>After <code>value.</code> the offline completer (<a href="ide.html">IDE page</a>) answers when it can read the type out of the source. When it cannot (<code>const info = @typeInfo(Mode); const e = info.@"enum"; e.</code>, a type made by comptime code), <code>comptime_complete.Completer</code> turns the variable's declaration into an expression of file-scope names (local constants are replaced by their initializers; a parameter makes it unknowable), asks zigct what type it has, and lists that type's fields and public declarations. A pointer, optional or error-union layer is looked through. It only handles a path of one name (<code>e.</code>, not <code>e.fields.</code>).</p>
+<ul>
+<li><b>When it asks:</b> in <code>live</code> mode typing the dot asks; in <code>on_demand</code> mode press <b>Ctrl+Space</b> after the dot (the status line says so). Answers already in the cache are used at once in both modes. The project must be trusted (a hint says so).</li>
+<li>The answer arrives a moment later and the list opens again by itself. Something the compiler cannot type is asked only once per session (<em>Analyze File</em> clears that).</li>
+<li>Public declarations come without a kind (function or constant), so they are listed after the fields, alphabetically.</li>
+</ul>
 <h2>Using it (on demand)</h2>
 <p>With the default <code>comptime.analysis = on_demand</code>, nothing runs until you ask: <b>Zig &gt; Comptime: Analyze File</b> (also in the command palette). The IDE then
 <ol>
@@ -57,5 +64,5 @@
 Afterwards, <b>hover</b> a constant&rsquo;s name (at its declaration or where it is used in the same file) to see what the compiler made of it: kind and name, size, alignment, layout, and the fields with their offsets and defaults; for a value, its type and value; for a failure, the compile error. An answer whose file changed since is shown marked &ldquo;out of date&rdquo;; run Analyze again to refresh it.</p>
 <p>Limits for now: files of a dependency module are not supported; only file-level constants are probed; the cache is in memory.</p>
 <h2>Not done yet</h2>
-<p>The persistent on-disk cache, &ldquo;Show generated type&rdquo;, completion after <code>.</code> on a generated type, the unsaved-edit overlay, a live mode timer, the Comptime panel, a memory limit.</p>
+<p>The persistent on-disk cache, &ldquo;Show generated type&rdquo;, kinds of declarations in completion, paths longer than one name, the unsaved-edit overlay, a live mode timer, the Comptime panel, a memory limit.</p>
 </main><script src="nav.js"></script></body></html>

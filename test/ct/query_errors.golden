@@ -6,7 +6,7 @@ deps 3: Gen (+1 elsewhere)
 fact 3 error zero
 deps 2: Bad (+1 elsewhere)
 fact 2 error nope
-deps 1: Good (+2 elsewhere)
+deps 1: Good (+3 elsewhere)
 fact 1 type struct query_errors.Good size=1 align=1 layout=auto
   field a: u8 @0
   declared query_errors.zig:1

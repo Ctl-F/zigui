@@ -53,6 +53,7 @@ pub const comptime_probes = @import("ide/comptime_probes.zig");
 pub const comptime_service = @import("ide/comptime_service.zig");
 pub const comptime_args = @import("ide/comptime_args.zig");
 pub const comptime_hover = @import("ide/comptime_hover.zig");
+pub const comptime_complete = @import("ide/comptime_complete.zig");
 pub const comptime_graph = @import("ide/comptime_graph.zig");
 pub const debugger = @import("ide/debugger.zig");
 pub const debug_marks = @import("ide/debug_marks.zig");

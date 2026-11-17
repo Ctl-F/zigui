@@ -125,7 +125,7 @@ pub const Override = struct { path: []const u8, hash: u64 };
 
 const Pending = struct {
     file: []u8,
-    source: [:0]u8,
+    exprs: [][]u8,
 };
 
 pub const Service = struct {
@@ -172,11 +172,14 @@ pub const Service = struct {
         if (self.job) |j| j.cancel.store(true, .release);
     }
 
+    fn freePending(gpa: std.mem.Allocator, p: Pending) void {
+        gpa.free(p.file);
+        for (p.exprs) |e| gpa.free(e);
+        gpa.free(p.exprs);
+    }
+
     fn clearPending(self: *Service) void {
-        if (self.pending) |p| {
-            self.gpa.free(p.file);
-            self.gpa.free(p.source);
-        }
+        if (self.pending) |p| freePending(self.gpa, p);
         self.pending = null;
     }
 
@@ -220,17 +223,47 @@ pub const Service = struct {
         }
         if (list.len == 0) return .nothing;
         if (missing.items.len == 0) return .cached;
+        return self.submit(file, missing.items);
+    }
+
+    /// Ask about arbitrary expressions written for the scope of `file` (completion asks for the
+    /// type of a variable this way), skipping those with a fresh answer.
+    pub fn requestExprs(self: *Service, file: []const u8, exprs: []const []const u8) !RequestResult {
+        if (self.mode == .off) return error.Off;
+        if (!self.trusted) return error.NotTrusted;
+        var missing: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer missing.deinit(self.gpa);
+        for (exprs) |e| {
+            if (self.lookup(file, e)) |hit| if (hit.fresh) continue;
+            if (missing.items.len == max_probes_per_batch) break;
+            try missing.append(self.gpa, e);
+        }
+        if (exprs.len == 0) return .nothing;
+        if (missing.items.len == 0) return .cached;
+        return self.submit(file, missing.items);
+    }
+
+    /// Start a job for `exprs`, or (a job is running) cancel it and keep these for after it.
+    fn submit(self: *Service, file: []const u8, exprs: []const []const u8) !RequestResult {
         if (self.job) |j| {
             j.cancel.store(true, .release);
             self.clearPending();
             const f = try self.gpa.dupe(u8, file);
             errdefer self.gpa.free(f);
-            const sz = try self.gpa.allocSentinel(u8, source.len, 0);
-            @memcpy(sz, source);
-            self.pending = .{ .file = f, .source = sz };
+            const list = try self.gpa.alloc([]u8, exprs.len);
+            var made: usize = 0;
+            errdefer {
+                for (list[0..made]) |e| self.gpa.free(e);
+                self.gpa.free(list);
+            }
+            for (exprs, list) |e, *slot| {
+                slot.* = try self.gpa.dupe(u8, e);
+                made += 1;
+            }
+            self.pending = .{ .file = f, .exprs = list };
             return .queued;
         }
-        try self.startJob(file, missing.items);
+        try self.startJob(file, exprs);
         return .started;
     }
 
@@ -276,9 +309,8 @@ pub const Service = struct {
         const changed = self.finish(j, true);
         if (self.pending) |p| {
             self.pending = null;
-            defer self.gpa.free(p.file);
-            defer self.gpa.free(p.source);
-            _ = self.request(p.file, p.source) catch {};
+            defer freePending(self.gpa, p);
+            _ = self.requestExprs(p.file, p.exprs) catch {};
         }
         return changed;
     }

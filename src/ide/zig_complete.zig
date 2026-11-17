@@ -427,7 +427,7 @@ fn trimRange(text: []const u8, a: usize, b: usize) [2]usize {
 /// The names in `a.b.c.` (the text before the last dot, already stripped of the
 /// word being typed): `{"a","b","c"}`; null if it is not a plain dotted path.
 /// `@import("std").` counts as `std`.
-fn dottedPath(before: []const u8, out: *[8][]const u8) ?[]const []const u8 {
+pub fn dottedPath(before: []const u8, out: *[8][]const u8) ?[]const []const u8 {
     var end = before.len;
     if (end == 0 or before[end - 1] != '.') return null;
     end -= 1;

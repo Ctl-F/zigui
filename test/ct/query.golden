@@ -1,23 +1,23 @@
-deps 5: L std (+242 elsewhere)
+deps 5: L std (+243 elsewhere)
 fact 5 type struct array_list.Aligned(u8,null) size=32 align=8 layout=auto
   field items: []u8 @0
   field capacity: usize @16
   field pointer_stability: debug.SafetyLock @24
   pub empty, Slice, SentinelSlice, initCapacity, initBuffer, deinit (+69 more)
   declared array_list.zig:638
-deps 4: U (+2 elsewhere)
+deps 4: U (+3 elsewhere)
 fact 4 type union query.U size=8 align=4 layout=auto
   field i: i32
   field f: f32
   declared query.zig:18
-deps 3: E (+2 elsewhere)
+deps 3: E (+3 elsewhere)
 fact 3 type enum query.E size=1 align=1 layout=n/a
   field x: 
   field y: 
   declared query.zig:16
 deps 2: N (+1 elsewhere)
 fact 2 value comptime_int = 42
-deps 1: P Pair (+3 elsewhere)
+deps 1: P Pair (+4 elsewhere)
 fact 1 type struct query.Pair(u32) size=8 align=4 layout=auto
   field a: u32 @0
   field b: u8 @4 = default

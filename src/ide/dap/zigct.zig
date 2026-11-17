@@ -420,8 +420,11 @@ pub fn runScript(gpa: std.mem.Allocator, io: std.Io, zigct: []const u8, zig_lib:
 pub fn probeText(gpa: std.mem.Allocator, exprs: []const []const u8) ![]u8 {
     var text: std.ArrayListUnmanaged(u8) = .empty;
     errdefer text.deinit(gpa);
+    // Helper for member completion (`comptime_complete.zig`): the type whose members a value lists.
+    try text.appendSlice(gpa,
+        "\nfn zct_unwrapT(comptime T: type) type {\n    return switch (@typeInfo(T)) {\n        .pointer => |p| zct_unwrapT(p.child),\n        .optional => |o| zct_unwrapT(o.child),\n        .error_union => |e| zct_unwrapT(e.payload),\n        else => T,\n    };\n}\n");
     for (exprs, 1..) |e, i| try text.print(gpa,
-        "\nfn zct_probe_{d}() void {{ const zct_v{d} = {s}; if (@TypeOf(zct_v{d}) == type) {{ _ = @sizeOf(zct_v{d}); }} }}\ncomptime {{ zct_probe_{d}(); }}\n",
+        "\nfn zct_probe_{d}() void {{ const zct_v{d} = {s}; if (@TypeOf(zct_v{d}) == type) {{ _ = @typeInfo(zct_v{d}); }} }}\ncomptime {{ zct_probe_{d}(); }}\n",
         .{ i, i, e, i, i, i });
     return text.toOwnedSlice(gpa);
 }

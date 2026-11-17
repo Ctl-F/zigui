@@ -172,6 +172,9 @@ const App = struct {
     /// A file (absolute) waiting for the module graph before its probes are asked.
     ct_want: ?[]u8 = null,
     ct_trust_asked: bool = false,
+    ct_completer: ide.comptime_complete.Completer = undefined,
+    ct_completion: ?*zigui.completion.Completion = null,
+    ct_jobs_seen: u32 = 0,
     /// What the status bar says about the analysis (the loop resets the bar every frame, so this is kept here).
     ct_say: [200]u8 = undefined,
     ct_say_len: usize = 0,
@@ -490,6 +493,7 @@ const App = struct {
             return;
         }
         _ = self.docs.saveAll(); // the compiler reads the files from disk
+        self.ct_completer.forget();
         const abs = self.docAbs(d.path) orelse return;
         if (self.ct_want) |w| self.gpa.free(w);
         self.ct_want = abs;
@@ -509,6 +513,9 @@ const App = struct {
     }
 
     fn pollComptime(self: *App) void {
+        self.ct_completer.tick(self.ui.now_ms);
+        const note = self.ct_completer.takeNote();
+        if (note.len > 0) self.comptimeSay("{s}", .{note});
         const svc = self.ct_service orelse return;
         self.markComptime(false);
         const graph = self.ct_graph.?;
@@ -540,7 +547,16 @@ const App = struct {
                 }
             };
         }
-        if (svc.poll()) {
+        const changed = svc.poll();
+        // A finished job (answered or not) is what a completion was waiting for: open the list again.
+        if (svc.status.jobs_done != self.ct_jobs_seen) {
+            self.ct_jobs_seen = svc.status.jobs_done;
+            if (self.ct_completer.waiting and !svc.busy()) {
+                self.ct_completer.waiting = false;
+                if (self.ct_completion) |c| if (self.docs.active()) |d| c.trigger(d.editor);
+            }
+        }
+        if (changed) {
             self.markComptime(true);
             const st = svc.status;
             self.comptimeSay("comptime analysis done ({d} ms): underlined names have answers, hover them{s}", .{ st.last_ms, if (st.last_unanswered > 0) "; some declarations could not be evaluated" else "" });
@@ -1732,6 +1748,10 @@ pub fn main(init: std.process.Init) !void {
     try hover.addProvider(app.watch.hoverProvider());
     app.ct_arena = std.heap.ArenaAllocator.init(gpa);
     defer app.comptimeShutdown();
+    app.ct_completion = completion;
+    app.ct_completer = .{ .gpa = gpa, .docs = app.docs, .project = &project, .service = &app.ct_service, .graph = &app.ct_graph, .mode = &app.loaded.settings.comptime_analysis, .ensure = ide.comptime_complete.EnsureHook.bind(&app, App.ensureComptime) };
+    defer app.ct_completer.deinit();
+    try completion.addProvider(app.ct_completer.provider());
     app.ct_hover = .{ .gpa = gpa, .docs = app.docs, .project = &project, .service = &app.ct_service, .mode = &app.loaded.settings.comptime_analysis };
     try hover.addProvider(app.ct_hover.provider());
     try dock.dockTab(problems_panel, output_panel);
