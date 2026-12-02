@@ -92,7 +92,9 @@ pub const Scan = struct {
 
 /// Project-relative paths of every `.zig` file (excluded folders skipped).
 pub fn listZigFiles(gpa: Allocator, project: *const Project, out: *std.ArrayListUnmanaged([]u8)) !void {
-    var walker = try project.dir.walkSelectively(gpa);
+    var root = try project.openRoot();
+    defer root.close(project.io);
+    var walker = try root.walkSelectively(gpa);
     defer walker.deinit();
     while (try walker.next(project.io)) |entry| {
         switch (entry.kind) {
@@ -100,6 +102,7 @@ pub fn listZigFiles(gpa: Allocator, project: *const Project, out: *std.ArrayList
             .file => if (std.mem.endsWith(u8, entry.path, ".zig")) {
                 const p = try gpa.dupe(u8, entry.path);
                 errdefer gpa.free(p);
+                std.mem.replaceScalar(u8, p, '\\', '/');
                 try out.append(gpa, p);
             },
             else => {},

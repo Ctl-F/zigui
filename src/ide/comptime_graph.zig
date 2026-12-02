@@ -106,9 +106,16 @@ pub const Plan = struct {
 pub const root_wrapper = ".zigct-root.zig";
 pub const target_wrapper = ".zigct-target.zig";
 
+/// Absolute, with `/` separators so that paths from the compiler, the editor and
+/// the build compare equal on Windows too.
 fn absOf(a: std.mem.Allocator, project_root: []const u8, p: []const u8) ![]u8 {
-    if (std.fs.path.isAbsolute(p)) return a.dupe(u8, p);
-    return std.fs.path.resolve(a, &.{ project_root, p });
+    const abs = if (std.fs.path.isAbsolute(p)) try a.dupe(u8, p) else try std.fs.path.resolve(a, &.{ project_root, p });
+    return slashed(abs);
+}
+
+fn slashed(path: []u8) []u8 {
+    if (@import("builtin").os.tag == .windows) std.mem.replaceScalar(u8, path, '\\', '/');
+    return path;
 }
 
 fn inside(dir: []const u8, file: []const u8) bool {
@@ -150,7 +157,8 @@ pub fn planWhole(a: std.mem.Allocator, compiles: []const Compile) !?Plan {
 /// (`@import("dep")` still resolves), and its relative imports work as they do in the build; no
 /// file is written. Null when no artifact's root module holds the file (a file of a dependency
 /// module is not supported: it would need a wrapper file, as `plan` writes for the debugger).
-pub fn queryArgs(a: std.mem.Allocator, compiles: []const Compile, project_root: []const u8, target_abs: []const u8, zig_lib_dir: []const u8) !?[]const []const u8 {
+pub fn queryArgs(a: std.mem.Allocator, compiles: []const Compile, project_root: []const u8, target_path: []const u8, zig_lib_dir: []const u8) !?[]const []const u8 {
+    const target_abs = slashed(try a.dupe(u8, target_path));
     for (compiles) |c| {
         const root_mod = c.modules[0];
         const root_abs = try absOf(a, project_root, root_mod.root);
@@ -191,7 +199,8 @@ pub const TestError = error{TestNotInRootModule};
 /// when no module of any artifact holds the file. `fn_path` is `comptime_scan.Block.fn_path`.
 /// With `test_mode` the file must be in the root module of an artifact (`error.TestNotInRootModule`
 /// otherwise) and no extra module is made: the wrapper root imports the file.
-pub fn plan(a: std.mem.Allocator, compiles: []const Compile, project_root: []const u8, target_abs: []const u8, fn_path: []const u8, test_mode: bool) !?Plan {
+pub fn plan(a: std.mem.Allocator, compiles: []const Compile, project_root: []const u8, target_path: []const u8, fn_path: []const u8, test_mode: bool) !?Plan {
+    const target_abs = slashed(try a.dupe(u8, target_path));
     var best: ?struct { c: Compile, m: Module, dir: []const u8, rank: usize } = null;
     var held_elsewhere = false;
     for (compiles) |c| {
@@ -218,7 +227,7 @@ pub fn plan(a: std.mem.Allocator, compiles: []const Compile, project_root: []con
         const rel_t = target_abs[found.dir.len + 1 ..];
         const src = try comptime_scan.rootSource(a, rel_t, fn_path);
         const files1 = try a.alloc(File, 1);
-        files1[0] = .{ .path = try std.fs.path.join(a, &.{ root_dir, root_wrapper }), .content = src };
+        files1[0] = .{ .path = try std.fmt.allocPrint(a, "{s}/{s}", .{ root_dir, root_wrapper }), .content = src };
         var out1: std.ArrayListUnmanaged([]const u8) = .empty;
         var first = true;
         var k: usize = 0;
@@ -247,8 +256,8 @@ pub fn plan(a: std.mem.Allocator, compiles: []const Compile, project_root: []con
     const target_src = try comptime_scan.rootSource(a, rel, fn_path);
     const root_src = try std.fmt.allocPrint(a, "// Made by the zigui IDE for \"Debug comptime\"; deleted when the session ends.\nconst t = @import(\"zct_target\");\ncomptime {{\n    _ = t;\n}}\n", .{});
     const files = try a.alloc(File, 2);
-    files[0] = .{ .path = try std.fs.path.join(a, &.{ found.dir, target_wrapper }), .content = target_src };
-    files[1] = .{ .path = try std.fs.path.join(a, &.{ root_dir, root_wrapper }), .content = root_src };
+    files[0] = .{ .path = try std.fmt.allocPrint(a, "{s}/{s}", .{ found.dir, target_wrapper }), .content = target_src };
+    files[1] = .{ .path = try std.fmt.allocPrint(a, "{s}/{s}", .{ root_dir, root_wrapper }), .content = root_src };
 
     // The arguments: the artifact's own, minus output/cache flags, with the root module's source
     // replaced and `zct_target` added.

@@ -92,6 +92,12 @@ const Kind = enum(u64) { file = 0, dir_unloaded = 1, dir_loaded = 2, placeholder
 const AskKind = enum { new_file, new_folder, rename, delete };
 const Action = enum { new_file, new_folder, rename, delete, copy_path, refresh };
 
+/// Project-relative paths use `/` on every system (Windows accepts it too).
+fn relChild(gpa: std.mem.Allocator, dir: []const u8, name: []const u8) ![]u8 {
+    if (dir.len == 0) return gpa.dupe(u8, name);
+    return std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, name });
+}
+
 pub const FilesPanel = struct {
     gpa: std.mem.Allocator,
     ui: *Ui,
@@ -186,7 +192,7 @@ pub const FilesPanel = struct {
         defer project_mod.freeEntries(self.gpa, entries);
         for (entries) |e| {
             const id = try self.tree.addItem(dir, e.name);
-            const child_rel = if (rel.len == 0) try self.gpa.dupe(u8, e.name) else try std.fs.path.join(self.gpa, &.{ rel, e.name });
+            const child_rel = if (rel.len == 0) try self.gpa.dupe(u8, e.name) else try relChild(self.gpa, rel, e.name);
             defer self.gpa.free(child_rel);
             try self.remember(id, child_rel);
             if (e.is_dir) {
@@ -382,7 +388,7 @@ pub const FilesPanel = struct {
 
     fn joinRel(self: *FilesPanel, dir: []const u8, name: []const u8) ?[]u8 {
         if (dir.len == 0) return self.gpa.dupe(u8, name) catch null;
-        return std.fs.path.join(self.gpa, &.{ dir, name }) catch null;
+        return relChild(self.gpa, dir, name) catch null;
     }
 
     fn onAnswer(self: *FilesPanel, text: []const u8) void {

@@ -622,7 +622,7 @@ pub const Debugger = struct {
         out.appendSlice(self.gpa, "}\n") catch return;
         // Nothing to save and no file yet: do not create one.
         if (self.session.breakpoints.items.len == 0 and self.config.program.len == 0) {
-            self.project.dir.access(self.project.io, config_path, .{}) catch return;
+            _ = self.project.dir.statFile(self.project.io, config_path, .{}) catch return;
         }
         self.project.dir.createDirPath(self.project.io, ".zigide") catch return;
         self.project.writeFile(config_path, out.items) catch {};
@@ -660,7 +660,7 @@ pub const Debugger = struct {
             why.* = "several programs in zig-out/bin: set .program in .zigide/debug.zon";
             return null;
         }
-        return std.fs.path.join(self.gpa, &.{ "zig-out", "bin", names.items[pick] }) catch null;
+        return std.fmt.allocPrint(self.gpa, "zig-out/bin/{s}", .{names.items[pick]}) catch null;
     }
 };
 

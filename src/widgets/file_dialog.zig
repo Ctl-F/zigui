@@ -466,17 +466,17 @@ test "listing: folders first, hidden files off by default, navigation up and int
     const beta = d.list.childAt(tree_view.no_item, 1);
     d.list.out.activated_item = beta;
     d.onActivate(undefined);
-    try testing.expect(std.mem.endsWith(u8, d.dir, "/beta"));
+    try testing.expect(std.mem.endsWith(u8, d.dir, std.fs.path.sep_str ++ "beta"));
     try testing.expectEqual(@as(usize, 1), d.entries.items.len);
     d.onUp(undefined);
     try testing.expectEqualStrings(root, d.dir);
     // A typed path goes there; a bad one says so and stays.
     try d.path_field.setText("beta/inner");
     d.onPathSubmit(undefined);
-    try testing.expect(std.mem.endsWith(u8, d.dir, "/beta/inner"));
+    try testing.expect(std.mem.endsWith(u8, d.dir, std.fs.path.sep_str ++ "beta" ++ std.fs.path.sep_str ++ "inner"));
     try d.path_field.setText("/definitely/not/here");
     d.onPathSubmit(undefined);
-    try testing.expect(std.mem.endsWith(u8, d.dir, "/beta/inner"));
+    try testing.expect(std.mem.endsWith(u8, d.dir, std.fs.path.sep_str ++ "beta" ++ std.fs.path.sep_str ++ "inner"));
     try testing.expectEqualStrings("cannot open that folder", d.status.props.text.bytes);
     // Hidden files appear when asked.
     _ = d.navigate(root);
@@ -512,7 +512,7 @@ test "each mode produces its kind of result, and Cancel and Escape close without
     // ...and a selected sub-folder is the answer when one is.
     d.show(.{ .mode = .open_folder, .start_dir = root, .on_result = hook });
     d.accept();
-    try testing.expect(std.mem.endsWith(u8, got.get(), "/proj"));
+    try testing.expect(std.mem.endsWith(u8, got.get(), std.fs.path.sep_str ++ "proj"));
 
     // open_file: needs a selected file, and respects the suffix filter.
     d.show(.{ .mode = .open_file, .start_dir = root, .suffix = ".zig", .on_result = hook });
@@ -520,7 +520,7 @@ test "each mode produces its kind of result, and Cancel and Escape close without
     try testing.expectEqual(@as(usize, 2), d.entries.items.len); // src/ and main.zig (not notes.md)
     d.list.select(d.list.childAt(tree_view.no_item, 1));
     d.accept();
-    try testing.expect(std.mem.endsWith(u8, got.get(), "/proj/main.zig"));
+    try testing.expect(std.mem.endsWith(u8, got.get(), std.fs.path.sep_str ++ "proj" ++ std.fs.path.sep_str ++ "main.zig"));
     d.show(.{ .mode = .open_file, .start_dir = root, .on_result = hook });
     d.list.select(tree_view.no_item);
     const before = got.calls;
@@ -538,12 +538,12 @@ test "each mode produces its kind of result, and Cancel and Escape close without
     try testing.expect(d.open);
     try d.name_field.setText("fresh");
     d.accept();
-    try testing.expect(std.mem.endsWith(u8, got.get(), "/fresh") and std.mem.startsWith(u8, got.get(), root));
+    try testing.expect(std.mem.endsWith(u8, got.get(), std.fs.path.sep_str ++ "fresh") and std.mem.startsWith(u8, got.get(), root));
     // save_file: same shape, with the label "Save".
     d.show(.{ .mode = .save_file, .start_dir = root, .name = "out.txt", .on_result = hook });
     try testing.expectEqualStrings("Save", d.ok_btn.props.text.bytes);
     d.accept();
-    try testing.expect(std.mem.endsWith(u8, got.get(), "/out.txt"));
+    try testing.expect(std.mem.endsWith(u8, got.get(), std.fs.path.sep_str ++ "out.txt"));
 
     // Cancel and Escape do not call the hook; the dialog is modal while open.
     const calls = got.calls;

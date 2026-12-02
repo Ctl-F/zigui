@@ -31,10 +31,12 @@ pub const Options = struct {
 };
 
 
+extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+
 /// Sleep without an `Io` (reader threads and tests).
 pub fn sleepMs(ms: u64) void {
     switch (builtin.os.tag) {
-        .windows => std.os.windows.kernel32.Sleep(@intCast(ms)),
+        .windows => Sleep(@intCast(ms)),
         .linux => {
             var ts: std.os.linux.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
             _ = std.os.linux.nanosleep(&ts, null);

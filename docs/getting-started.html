@@ -6,10 +6,21 @@
 <h2>Requirements</h2>
 <ul>
 <li><b>Zig 0.17.0.</b></li>
-<li><b>SDL3</b> development files (<code>pkg-config sdl3</code> must work) to open windows. The library and <code>zig build test</code> do not need SDL.</li>
-<li>A <b>TrueType font</b>. The examples look in common system paths on Linux; set <code>ZIGUI_FONT=/path/ui.ttf</code> and <code>ZIGUI_MONO_FONT=/path/mono.ttf</code> to choose. There is no bundled font yet.</li>
+<li><b>SDL3</b>, to open windows. Linux and macOS use the system's development files (<code>pkg-config sdl3</code> must work). On Windows nothing needs installing: the build downloads the official SDL3 package (see below). The <code>zigui</code> core does not need SDL.</li>
+<li>A <b>TrueType font</b>. The examples look in the usual system paths (Linux, Windows, macOS); set <code>ZIGUI_FONT=/path/ui.ttf</code> and <code>ZIGUI_MONO_FONT=/path/mono.ttf</code> to choose. There is no bundled font yet.</li>
 <li><code>glslc</code> only if you edit the GPU shaders (<code>zig build shaders</code>); the compiled SPIR-V is committed.</li>
 </ul>
+
+<h2 id="platforms">Linux and Windows</h2>
+<p>The same sources build on both with no changes; <code>build.zig</code> decides by target.</p>
+<ul>
+<li><b>Linux</b>: install the SDL3 development package (<code>SDL3-devel</code> on Fedora, <code>libsdl3-dev</code> on Debian/Ubuntu).</li>
+<li><b>Windows</b>: <code>zig build</code>. The first build fetches <code>SDL3-devel-3.4.22-VC.zip</code> from SDL's releases (a lazy dependency in <code>build.zig.zon</code>, checked by hash, kept in Zig's cache). <code>SDL3.dll</code> is installed beside the programs in <code>zig-out/bin</code>. x86_64, x86 and arm64.</li>
+<li><b>Your own SDL3</b>, on any system: <code>-Dsdl_include=DIR -Dsdl_lib=DIR</code> (on Windows <code>DIR</code> must also hold <code>SDL3.dll</code>).</li>
+<li><b>Cross-compiling</b> to Windows from Linux works: <code>zig build -Dtarget=x86_64-windows</code> (tests: add <code>-fwine</code>).</li>
+<li><b>Using zigui as a dependency</b> on Windows, install the DLL with your program: <code>b.getInstallStep().dependOn(&amp;b.addInstallBinFile(dep.namedLazyPath("SDL3.dll"), "SDL3.dll").step);</code> (the name exists only for Windows targets).</li>
+</ul>
+<p><b>What differs on Windows.</b> The terminal uses ConPTY (Windows 10 1809+). The GPU backend ships SPIR-V shaders only, so it needs Vulkan; the software renderer does not. Programs are console programs, so a console window opens with them. The Windows build is verified by cross-compiling and running under wine, not yet on a real Windows machine; the ConPTY test fails under wine.</p>
 
 <h2>Build and run what exists</h2>
 <pre><code>zig build test           # all tests, no SDL needed

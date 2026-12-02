@@ -10,10 +10,60 @@ const Libs = struct {
     sdl_c: *std.Build.Module,
 };
 
+/// Where SDL3 comes from for one target.
+const Sdl = struct {
+    include: ?std.Build.LazyPath = null,
+    /// A directory to search for the library (`-Dsdl_lib`).
+    lib_dir: ?std.Build.LazyPath = null,
+    /// An import library to link directly (the downloaded Windows package).
+    import_lib: ?std.Build.LazyPath = null,
+    /// The DLL that has to sit beside a Windows program.
+    dll: ?std.Build.LazyPath = null,
+    /// Link the system's `sdl3` (found with pkg-config).
+    system: bool = false,
+
+    fn find(b: *std.Build, target: std.Build.ResolvedTarget, include: ?[]const u8, lib_dir: ?[]const u8) Sdl {
+        const windows = target.result.os.tag == .windows;
+        if (include != null or lib_dir != null) {
+            var s: Sdl = .{};
+            if (include) |p| s.include = .{ .cwd_relative = p };
+            if (lib_dir) |p| {
+                s.lib_dir = .{ .cwd_relative = p };
+                if (windows) s.dll = .{ .cwd_relative = b.pathJoin(&.{ p, "SDL3.dll" }) };
+            }
+            return s;
+        }
+        if (!windows) return .{ .system = true };
+        const arch = switch (target.result.cpu.arch) {
+            .x86_64 => "x64",
+            .aarch64 => "arm64",
+            .x86 => "x86",
+            else => @panic("no prebuilt SDL3 for this CPU: pass -Dsdl_include and -Dsdl_lib"),
+        };
+        // Fetched only when a Windows target asks for it. Null on the first pass:
+        // the build runs again once it has been downloaded.
+        const dep = b.lazyDependency("sdl3_windows", .{}) orelse return .{};
+        return .{
+            .include = dep.path("include"),
+            .import_lib = dep.path(b.fmt("lib/{s}/SDL3.lib", .{arch})),
+            .dll = dep.path(b.fmt("lib/{s}/SDL3.dll", .{arch})),
+        };
+    }
+
+    fn link(s: Sdl, m: *std.Build.Module) void {
+        if (s.include) |p| m.addIncludePath(p);
+        if (s.system) return m.linkSystemLibrary("sdl3", .{});
+        if (s.import_lib) |p| return m.addObjectFile(p);
+        if (s.lib_dir) |p| {
+            m.addLibraryPath(p);
+            m.linkSystemLibrary("SDL3", .{ .use_pkg_config = .no });
+        }
+    }
+};
 
 const Checks = struct { ui_checks: ?bool, ui_strict: bool };
 
-fn makeLibs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, exported: bool, checks: Checks) Libs {
+fn makeLibs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, exported: bool, checks: Checks, sdl: Sdl) Libs {
     // Shadow-copy dirty checker: on in Debug and ReleaseSafe, off in
     // ReleaseFast/ReleaseSmall (unless overridden with -Dui_checks).
     const ui_checks = checks.ui_checks orelse (optimize == .debug or optimize == .safe);
@@ -36,15 +86,16 @@ fn makeLibs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
     core.addAnonymousImport("zigct_patch_0001", .{ .root_source_file = b.path("tools/zigct/patches/0.17.0/0001-zigct-comptime-debugger.patch") });
 
     // SDL3 platform shim. Kept out of the core module so core and its tests
-    // never need SDL. Requires the SDL3 development files on the system.
+    // never need SDL. `Sdl.find` says where SDL3 comes from.
     const sdl_c = b.addTranslateC(.{
         .root_source_file = b.path("src/platform/sdl_c.h"),
         .target = target,
         .optimize = optimize,
     });
-    sdl_c.linkSystemLibrary("sdl3", .{});
+    if (sdl.include) |p| sdl_c.addIncludePath(p);
+    if (sdl.system) sdl_c.linkSystemLibrary("sdl3", .{});
     const sdl_c_mod = sdl_c.createModule();
-    sdl_c_mod.linkSystemLibrary("sdl3", .{});
+    sdl.link(sdl_c_mod);
 
     const sdl_opts: std.Build.Module.CreateOptions = .{
         .root_source_file = b.path("src/platform/sdl.zig"),
@@ -109,8 +160,20 @@ pub fn build(b: *std.Build) void {
         .ui_checks = b.option(bool, "ui_checks", "Enable debug checks such as the shadow-copy dirty checker"),
         .ui_strict = b.option(bool, "ui_strict", "Make debug checks panic instead of logging warnings") orelse false,
     };
-    const libs = makeLibs(b, target, optimize, true, checks);
-    const ex = if (example_optimize == optimize) libs else makeLibs(b, target, example_optimize, false, checks);
+    const sdl = Sdl.find(
+        b,
+        target,
+        b.option([]const u8, "sdl_include", "Directory holding SDL3/SDL.h (default: system on Linux/macOS, downloaded on Windows)"),
+        b.option([]const u8, "sdl_lib", "Directory holding the SDL3 library (and SDL3.dll on Windows)"),
+    );
+    // Windows: programs need SDL3.dll beside them. A project depending on zigui
+    // installs it with `dep.namedLazyPath("SDL3.dll")`.
+    if (sdl.dll) |dll| {
+        b.addNamedLazyPath("SDL3.dll", dll);
+        b.getInstallStep().dependOn(&b.addInstallBinFile(dll, "SDL3.dll").step);
+    }
+    const libs = makeLibs(b, target, optimize, true, checks, sdl);
+    const ex = if (example_optimize == optimize) libs else makeLibs(b, target, example_optimize, false, checks, sdl);
 
     const tests = b.addTest(.{ .root_module = libs.core });
     const run_tests = b.addRunArtifact(tests);
@@ -136,7 +199,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(boundary_tests).step);
 
     const gpu_tests = b.addTest(.{ .root_module = libs.gpu });
-    test_step.dependOn(&b.addRunArtifact(gpu_tests).step);
+    const run_gpu_tests = b.addRunArtifact(gpu_tests);
+    // Windows looks for DLLs in the working directory too; these tests do not care where they run.
+    if (sdl.dll) |dll| run_gpu_tests.setCwd(dll.dirname());
+    test_step.dependOn(&run_gpu_tests.step);
     const stb_tests = b.addTest(.{ .root_module = libs.stb });
     test_step.dependOn(&b.addRunArtifact(stb_tests).step);
 
@@ -167,33 +233,46 @@ pub fn build(b: *std.Build) void {
     const paint_exe = addExample(b, ex, target, example_optimize, "paint", "examples/paint.zig", false);
     b.installArtifact(paint_exe);
 
-    const run_demo = b.addRunArtifact(demo);
+    const run_demo = runExample(b, demo, sdl);
     const demo_step = b.step("demo", "Build and run the demo window (needs SDL3)");
     demo_step.dependOn(&run_demo.step);
 
-    const run_builder = b.addRunArtifact(builder_exe);
+    const run_builder = runExample(b, builder_exe, sdl);
     const builder_step = b.step("builder", "Build and run the UI builder (edits ui.zon; or run zig-out/bin/builder FILE)");
     builder_step.dependOn(&run_builder.step);
 
-    const run_workbench = b.addRunArtifact(workbench_exe);
+    const run_workbench = runExample(b, workbench_exe, sdl);
     const workbench_step = b.step("workbench", "Build and run the workbench: ZON text beside the visual builder");
     workbench_step.dependOn(&run_workbench.step);
 
-    const run_ide = b.addRunArtifact(ide_exe);
+    const run_ide = runExample(b, ide_exe, sdl);
     const ide_step = b.step("ide", "Build and run the IDE on a folder (default: the current one)");
     ide_step.dependOn(&run_ide.step);
 
-    const run_docking = b.addRunArtifact(docking_exe);
+    const run_docking = runExample(b, docking_exe, sdl);
     const docking_step = b.step("docking", "Build and run the docking demo (tabs, splits, floating panels)");
     docking_step.dependOn(&run_docking.step);
 
-    const run_paint = b.addRunArtifact(paint_exe);
+    const run_paint = runExample(b, paint_exe, sdl);
     const paint_step = b.step("paint", "Build and run the paint example (canvas with an offscreen surface)");
     paint_step.dependOn(&run_paint.step);
 
-    const run_dedit = b.addRunArtifact(dedit);
+    const run_dedit = runExample(b, dedit, sdl);
     const dedit_step = b.step("dedit", "Build and run the demo editor");
     dedit_step.dependOn(&run_dedit.step);
+}
+
+/// The step that runs an example. On Windows the program and SDL3.dll are
+/// copied side by side first, because there is no rpath.
+fn runExample(b: *std.Build, exe: *std.Build.Step.Compile, sdl: Sdl) *std.Build.Step.Run {
+    const dll = sdl.dll orelse return b.addRunArtifact(exe);
+    const dir = b.addWriteFiles();
+    const program = dir.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.exe", .{exe.name}));
+    _ = dir.addCopyFile(dll, "SDL3.dll");
+    const run = std.Build.Step.Run.create(b, b.fmt("run {s}", .{exe.name}));
+    run.addFileArg(program);
+    run.stdio = .inherit;
+    return run;
 }
 
 fn addExample(

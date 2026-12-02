@@ -14,7 +14,8 @@
 //!     for (batch.items) |*e| { ...; e.deinit(gpa); }
 //!     batch.clearRetainingCapacity();
 //!
-//! `stop` asks the process to end (SIGTERM; killing on Windows is not wired yet).
+//! `stop` asks the process to end (SIGTERM; on Windows the child and everything
+//! it started are terminated).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -46,6 +47,17 @@ pub const Options = struct {
     wake: ?*const fn () void = null,
 };
 
+const windows = std.os.windows;
+const win32 = struct {
+    extern "kernel32" fn CreateJobObjectW(attrs: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn AssignProcessToJobObject(job: windows.HANDLE, process: windows.HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn TerminateJobObject(job: windows.HANDLE, exit_code: u32) callconv(.winapi) c_int;
+    extern "kernel32" fn CloseHandle(h: windows.HANDLE) callconv(.winapi) c_int;
+};
+/// Windows: the job holding the child and everything it starts, so that stopping
+/// ends them all (a survivor would keep the output pipes open).
+const Job = if (builtin.os.tag == .windows) ?windows.HANDLE else void;
+
 pub const Runner = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -55,6 +67,7 @@ pub const Runner = struct {
     waiter: ?std.Thread = null,
     done: std.atomic.Value(bool) = .init(false),
     pid_valid: bool = true,
+    job: Job = if (builtin.os.tag == .windows) null else {},
 
     pub fn start(gpa: std.mem.Allocator, io: std.Io, opts: Options) !*Runner {
         const self = try gpa.create(Runner);
@@ -68,6 +81,12 @@ pub const Runner = struct {
         });
         self.* = .{ .gpa = gpa, .io = io, .child = child, .queue = .{ .gpa = gpa, .wake = opts.wake } };
         errdefer self.queue.deinit();
+        if (builtin.os.tag == .windows) {
+            self.job = win32.CreateJobObjectW(null, null);
+            if (self.job) |job| if (child.id) |process| {
+                _ = win32.AssignProcessToJobObject(job, process);
+            };
+        }
         self.readers[0] = try std.Thread.spawn(.{}, readLoop, .{ self, Stream.stdout });
         errdefer if (self.readers[0]) |t| t.join();
         self.readers[1] = try std.Thread.spawn(.{}, readLoop, .{ self, Stream.stderr });
@@ -123,15 +142,22 @@ pub const Runner = struct {
 
     /// Ask the process to end.
     pub fn stop(self: *Runner) void {
-        if (builtin.os.tag == .windows) return;
         if (self.finished()) return;
+        if (builtin.os.tag == .windows) return self.terminateJob();
         if (self.child.id) |pid| std.posix.kill(pid, .TERM) catch {};
+    }
+
+    fn terminateJob(self: *Runner) void {
+        if (builtin.os.tag != .windows) return;
+        if (self.job) |job| _ = win32.TerminateJobObject(job, 1);
     }
 
     /// Stop the process if it is still running, wait for the threads, free everything.
     pub fn destroy(self: *Runner) void {
         if (!self.finished()) {
-            if (builtin.os.tag != .windows) {
+            if (builtin.os.tag == .windows) {
+                self.terminateJob();
+            } else {
                 if (self.child.id) |pid| std.posix.kill(pid, .KILL) catch {};
             }
         }
@@ -141,6 +167,9 @@ pub const Runner = struct {
         for (left.items) |*e| e.deinit(self.gpa);
         left.deinit(self.gpa);
         self.queue.deinit();
+        if (builtin.os.tag == .windows) {
+            if (self.job) |job| _ = win32.CloseHandle(job);
+        }
         self.gpa.destroy(self);
     }
 };
@@ -231,4 +260,14 @@ test "stdin reaches the child; the working directory is honored; stop ends a lon
         };
         try testing.expect(signaled);
     }
+}
+
+test "stopping ends a long-running program (Windows only)" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const run = try Runner.start(testing.allocator, testing.io, .{ .argv = &.{ "cmd.exe", "/c", "ping -n 60 127.0.0.1" } });
+    defer run.destroy();
+    run.stop();
+    var tries: usize = 0;
+    while (!run.finished() and tries < 1000) : (tries += 1) @import("pty_common.zig").sleepMs(10);
+    try testing.expect(run.finished());
 }

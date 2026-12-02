@@ -3,7 +3,12 @@
     .fingerprint = 0x18d03e10bfeae2a6, // Changing this has security and trust implications.
     .version = "0.1.0",
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
+    .dependencies = .{
+        .sdl3_windows = .{
+            .url = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip",
+            .hash = "N-V-__8AAKZwlAOliZG8HgdI4ZaRgGZfMkMRKFyPkAqCbZhH",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

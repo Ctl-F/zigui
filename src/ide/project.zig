@@ -71,8 +71,14 @@ pub const Project = struct {
 
     /// True if the root has a `build.zig`.
     pub fn hasBuildZig(self: *const Project) bool {
-        self.dir.access(self.io, "build.zig", .{}) catch return false;
+        _ = self.dir.statFile(self.io, "build.zig", .{}) catch return false;
         return true;
+    }
+
+    /// A fresh handle on the root for one listing or walk (close it). Listing a
+    /// handle a second time can miss changes on Windows (seen under wine).
+    pub fn openRoot(self: *const Project) !Io.Dir {
+        return self.dir.openDir(self.io, ".", .{ .iterate = true });
     }
 
     /// The real path of project-relative `rel` (caller frees).
@@ -94,13 +100,10 @@ pub const Project = struct {
     /// The entries of directory `rel` ("" is the root): directories first, then
     /// files, each sorted by name; excluded folders are left out. Free with `freeEntries`.
     pub fn listDir(self: *const Project, gpa: std.mem.Allocator, rel: []const u8) ![]DirEntry {
-        var sub: ?Io.Dir = null;
-        defer if (sub) |d| d.close(self.io);
-        var dir = self.dir;
-        if (rel.len > 0) {
-            sub = try self.dir.openDir(self.io, rel, .{ .iterate = true });
-            dir = sub.?;
-        }
+        // A fresh handle each time: on Windows (seen under wine) listing one handle
+        // again can miss entries renamed since the first listing.
+        var dir = try self.dir.openDir(self.io, if (rel.len > 0) rel else ".", .{ .iterate = true });
+        defer dir.close(self.io);
         var list: std.ArrayListUnmanaged(DirEntry) = .empty;
         errdefer {
             for (list.items) |e| gpa.free(e.name);
@@ -140,13 +143,16 @@ pub const Project = struct {
     }
 
     pub fn exists(self: *const Project, rel: []const u8) bool {
-        self.dir.access(self.io, rel, .{}) catch return false;
+        // Not `access`: on Windows it misses nested paths under a folder handle.
+        _ = self.dir.statFile(self.io, rel, .{}) catch return false;
         return true;
     }
 
     pub fn isDir(self: *const Project, rel: []const u8) bool {
-        const st = self.dir.statFile(self.io, rel, .{}) catch return false;
-        return st.kind == .directory;
+        // Opened rather than stat'ed: Windows will not `statFile` a folder.
+        var d = self.dir.openDir(self.io, rel, .{}) catch return false;
+        d.close(self.io);
+        return true;
     }
 
     /// Create an empty file at `rel` (its folders are made as needed).

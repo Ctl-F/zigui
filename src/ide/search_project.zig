@@ -121,13 +121,20 @@ pub const Searcher = struct {
     fn walk(self: *Searcher, summary: *Summary) !void {
         if (self.query.len == 0) return;
         const io = self.project.io;
-        var walker = try self.project.dir.walkSelectively(self.gpa);
+        var root_dir = try self.project.openRoot();
+        defer root_dir.close(io);
+        var walker = try root_dir.walkSelectively(self.gpa);
         defer walker.deinit();
         while (try walker.next(io)) |entry| {
             if (self.cancelled.load(.acquire) or summary.truncated) return;
             switch (entry.kind) {
                 .directory => if (!project_mod.isExcludedName(entry.basename)) walker.enter(io, entry) catch {},
-                .file => self.searchFile(entry.path, summary),
+                .file => {
+                    const rel = try self.gpa.dupe(u8, entry.path);
+                    defer self.gpa.free(rel);
+                    std.mem.replaceScalar(u8, rel, '\\', '/');
+                    self.searchFile(rel, summary);
+                },
                 else => {},
             }
         }

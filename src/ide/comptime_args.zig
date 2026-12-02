@@ -78,7 +78,7 @@ pub const GraphSource = struct {
         if (builtin.os.tag == .windows) return false;
         var dir = std.Io.Dir.cwd().openDir(self.io, self.opts.project_root, .{}) catch return false;
         defer dir.close(self.io);
-        dir.access(self.io, "build.zig", .{}) catch return false;
+        _ = dir.statFile(self.io, "build.zig", .{}) catch return false;
         return true;
     }
 

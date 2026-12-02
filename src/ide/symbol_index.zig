@@ -230,7 +230,9 @@ pub const SymbolIndex = struct {
 
     fn scanProject(self: *SymbolIndex, b: *Builder) void {
         const io = self.project.io;
-        var walker = self.project.dir.walkSelectively(self.gpa) catch return;
+        var root_dir = self.project.openRoot() catch return;
+        defer root_dir.close(io);
+        var walker = root_dir.walkSelectively(self.gpa) catch return;
         defer walker.deinit();
         while (walker.next(io) catch null) |entry| {
             if (self.stop.load(.acquire) or b.list.items.len >= max_symbols) return;

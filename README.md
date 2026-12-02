@@ -34,9 +34,9 @@ are updated (`docs/maintaining.html` has the checklist).
 ## Commands
 
 ```
-zig build test                 # all tests; no SDL needed
+zig build test                 # all tests (the core needs no SDL; the backend tests do)
 zig build check-boundary       # also part of `test`: no C-convention code in the core
-zig build demo                 # IDE-style demo window (needs SDL3 dev files, pkg-config sdl3)
+zig build demo                 # IDE-style demo window (needs SDL3; see "Platforms")
 zig build dedit                # a minimal demo editor window
 zig build paint                # paint program on a canvas with an offscreen surface
 zig build shaders              # recompile GLSL to SPIR-V (needs glslc; the .spv files are committed)
@@ -55,7 +55,15 @@ SDL_VIDEODRIVER=dummy ZIGUI_SCRIPT="click 700 22;type lay;key enter" ZIGUI_SCREE
 # script verbs: move X Y | click X Y | press X Y | type TEXT | key [ctrl+][shift+]NAME
 ```
 
-Fonts come from system paths (Linux); override with `ZIGUI_FONT=/path/ui.ttf` and
+### Platforms
+
+Linux and Windows build from the same sources. Linux and macOS use the system's
+SDL3 (`pkg-config sdl3`); Windows targets download the official SDL3 development
+zip as a lazy dependency and install `SDL3.dll` beside the programs.
+`-Dsdl_include` / `-Dsdl_lib` override either. Details:
+`docs/getting-started.html`.
+
+Fonts come from system paths; override with `ZIGUI_FONT=/path/ui.ttf` and
 `ZIGUI_MONO_FONT=/path/mono.ttf`. The demo never writes files.
 
 ## Using it
@@ -660,6 +668,13 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   clear of the text. The preview root grows to fill its frame (builder only), so
   `fill` heights work in a document root.
 
+- Platforms are decided in one place per concern: `build.zig` finds SDL3 by
+  target, `pty.zig` picks a terminal backend, `process.zig` stops a Windows child
+  through a job object, `stb.zig` lists fonts per system. Project-relative paths
+  use `/` everywhere. Two standard-library quirks on Windows shaped the code
+  (seen under wine): `Dir.access` misses nested files under a folder handle (use
+  `statFile`), and listing one folder handle twice can miss renames (open a fresh
+  handle).
 
 ## Next steps
 

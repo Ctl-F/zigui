@@ -9,6 +9,7 @@
 //! same `font.Backend` interface.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zigui = @import("zigui");
 const c = @import("stb_c");
 const font = zigui.font;
@@ -109,26 +110,49 @@ pub const StbFont = struct {
     }
 };
 
-/// Well-known system font locations, tried in order. Linux paths for now.
-pub const ui_font_candidates = [_][]const u8{
-    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+/// Well-known system font locations for this system, tried in order.
+pub const ui_font_candidates = switch (builtin.os.tag) {
+    .windows => [_][]const u8{
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/tahoma.ttf",
+    },
+    .macos => [_][]const u8{
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+    },
+    else => [_][]const u8{
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+    },
 };
 
-pub const mono_font_candidates = [_][]const u8{
-    "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
-    "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
-    "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-    "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf",
+pub const mono_font_candidates = switch (builtin.os.tag) {
+    .windows => [_][]const u8{
+        "C:/Windows/Fonts/consola.ttf",
+        "C:/Windows/Fonts/cour.ttf",
+        "C:/Windows/Fonts/lucon.ttf",
+    },
+    .macos => [_][]const u8{
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
+    },
+    else => [_][]const u8{
+        "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
+        "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf",
+    },
 };
 
 /// Read the first readable file from `candidates` (or `override`). Caller frees the bytes.

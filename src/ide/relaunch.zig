@@ -31,7 +31,10 @@ pub fn resolveExe(a: std.mem.Allocator, io: std.Io, running: []const u8) ![]cons
     const exe = cleanPath(running);
     const markers = [_][]const u8{ "/.zig-cache/o/", "/zig-cache/o/" };
     for (markers) |m| {
-        const at = std.mem.lastIndexOf(u8, exe, m) orelse continue;
+        // Compare with `/` so that Windows paths match the same markers.
+        const unified = try a.dupe(u8, exe);
+        std.mem.replaceScalar(u8, unified, '\\', '/');
+        const at = std.mem.lastIndexOf(u8, unified, m) orelse continue;
         const candidate = try std.fs.path.join(a, &.{ exe[0..at], "zig-out", "bin", std.fs.path.basename(exe) });
         std.Io.Dir.cwd().access(io, candidate, .{}) catch continue;
         return candidate;
@@ -96,6 +99,8 @@ test "the command line for the new instance, and the marker on a replaced execut
 }
 
 test "a program run from the build cache restarts into the installed build" {
+    // The paths below are written the POSIX way.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

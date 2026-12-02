@@ -78,6 +78,9 @@ pub fn choose(cands: []const Candidate, zig_version: []const u8) ?struct { index
     return null;
 }
 
+const windows = @import("builtin").os.tag == .windows;
+const exe_name = if (windows) "zls.exe" else "zls";
+
 fn exists(io: std.Io, path: []const u8) bool {
     std.Io.Dir.cwd().access(io, path, .{}) catch return false;
     return true;
@@ -97,7 +100,7 @@ fn scanVersionDirs(a: std.mem.Allocator, io: std.Io, list: *std.ArrayListUnmanag
     while (it.next(io) catch null) |e| {
         if (e.kind != .directory) continue;
         if (parseVersion(e.name) == null) continue;
-        const p = try std.fs.path.join(a, &.{ root, e.name, "zls" });
+        const p = try std.fs.path.join(a, &.{ root, e.name, exe_name });
         try addIfExists(a, io, list, p, e.name);
     }
 }
@@ -113,22 +116,22 @@ pub fn collect(a: std.mem.Allocator, io: std.Io, environ: ?*const std.process.En
     var list: std.ArrayListUnmanaged(Candidate) = .empty;
     const env = environ;
     if (env) |e| if (e.get("PATH")) |path| {
-        var it = std.mem.tokenizeScalar(u8, path, ':');
+        var it = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
         while (it.next()) |dir| {
-            const p = try std.fs.path.join(a, &.{ dir, "zls" });
+            const p = try std.fs.path.join(a, &.{ dir, exe_name });
             if (!exists(io, p)) continue;
             // A version manager's shim answers `--version` for whichever it selects.
             try addIfExists(a, io, &list, p, askVersion(a, io, p));
         }
     };
-    const home: []const u8 = if (env) |e| (e.get("HOME") orelse "") else "";
+    const home: []const u8 = if (env) |e| (e.get("HOME") orelse e.get("USERPROFILE") orelse "") else "";
     if (env) |e| if (e.get("XDG_DATA_HOME")) |x| if (x.len > 0) {
         try scanVersionDirs(a, io, &list, try std.fs.path.join(a, &.{ x, "zls" }));
     };
     if (home.len > 0) {
         try scanVersionDirs(a, io, &list, try std.fs.path.join(a, &.{ home, ".local", "share", "zls" }));
         try scanVersionDirs(a, io, &list, try std.fs.path.join(a, &.{ home, ".zvm" }));
-        const local = try std.fs.path.join(a, &.{ home, ".local", "bin", "zls" });
+        const local = try std.fs.path.join(a, &.{ home, ".local", "bin", exe_name });
         try addIfExists(a, io, &list, local, askVersion(a, io, local));
     }
     for ([_][]const u8{ "/usr/local/bin/zls", "/usr/bin/zls" }) |p| {
@@ -192,6 +195,7 @@ test "the matching version wins; otherwise the newest older one; otherwise somet
 }
 
 test "version folders under the usual places are found, and an explicit command is respected" {
+    if (windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

@@ -65,7 +65,10 @@ pub fn findZiguiRoot(a: std.mem.Allocator, io: std.Io, exe_path: []const u8, env
     if (environ) |env| if (env.get("ZIGUI_ROOT")) |r| if (isZiguiRoot(io, r)) return try a.dupe(u8, r);
     const markers = [_][]const u8{ "/zig-out/bin/", "/.zig-cache/o/" };
     for (markers) |m| {
-        const at = std.mem.lastIndexOf(u8, exe_path, m) orelse continue;
+        const unified = try a.dupe(u8, exe_path);
+        defer a.free(unified);
+        std.mem.replaceScalar(u8, unified, '\\', '/');
+        const at = std.mem.lastIndexOf(u8, unified, m) orelse continue;
         const root = exe_path[0..at];
         if (isZiguiRoot(io, root)) return try a.dupe(u8, root);
     }
@@ -267,7 +270,7 @@ test "an empty project is a folder with a README; bad names and busy folders are
     var report: Report = .{};
     const path = try create(testing.allocator, testing.io, parent, "scratch", .empty, null, .{}, &report);
     defer testing.allocator.free(path);
-    try testing.expect(std.mem.endsWith(u8, path, "/scratch"));
+    try testing.expect(std.mem.endsWith(u8, path, std.fs.path.sep_str ++ "scratch"));
     const readme = try tmp.dir.readFileAlloc(testing.io, "scratch/README.md", testing.allocator, .limited(4096));
     defer testing.allocator.free(readme);
     try testing.expect(std.mem.startsWith(u8, readme, "# scratch"));

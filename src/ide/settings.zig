@@ -236,6 +236,7 @@ pub fn cacheDir(a: std.mem.Allocator, environ: ?*const std.process.Environ.Map) 
 pub fn globalDir(a: std.mem.Allocator, environ: ?*const std.process.Environ.Map) !?[]u8 {
     const env = environ orelse return null;
     if (env.get("XDG_CONFIG_HOME")) |x| if (x.len > 0) return try std.fs.path.join(a, &.{ x, "zigui-ide" });
+    if (env.get("APPDATA")) |x| if (x.len > 0) return try std.fs.path.join(a, &.{ x, "zigui-ide" });
     if (env.get("HOME")) |h| if (h.len > 0) return try std.fs.path.join(a, &.{ h, ".config", "zigui-ide" });
     return null;
 }
