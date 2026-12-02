@@ -63,6 +63,28 @@ pub const NodeFlags = packed struct(u16) {
 pub const Style = @import("style.zig").Style;
 pub const Visual = @import("style.zig").Visual;
 
+/// A bitmap registered with the `Ui` (see `Ui.addIcon`). `texture` is filled in
+/// by the `Ui` once there is a renderer; until then the icon takes its space but
+/// draws nothing.
+pub const IconSlot = struct {
+    rgba: []u8,
+    width: u32,
+    height: u32,
+    texture: Handle = Handle.invalid,
+};
+
+/// An icon drawn before a node's text (set with `Ui.setIcon`).
+pub const NodeIcon = struct {
+    slot: *const IconSlot,
+    /// Drawn size in logical pixels.
+    width: f32,
+    height: f32,
+    /// Space between the icon and the text.
+    gap: f32 = 6,
+    /// Multiply by the text color, for white monochrome artwork.
+    follow_text: bool = false,
+};
+
 pub const Node = struct {
     parent: Handle = Handle.invalid,
     first_child: Handle = Handle.invalid,
@@ -104,6 +126,7 @@ pub const Node = struct {
     listeners: ?*ListenerList = null,
     /// Shaped text drawn inside this node's content box; owned by the node.
     text: ?*TextBlock = null,
+    icon: ?NodeIcon = null,
     paint_hook: ?PaintHook = null,
     /// Drawn after the node's children, inside its clip (scrollbars, selection
     /// overlays): the counterpart of `paint_hook`, which runs before them.

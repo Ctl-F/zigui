@@ -275,6 +275,11 @@ fn buildUi(a: *App) !void {
     tree.get(tree.root).?.style = .{ .direction = .column };
     tree.get(tree.root).?.visual = .{ .background = background };
 
+    // Icons: bitmaps registered once, then used by any button or label.
+    var art: [64 * 64 * 4]u8 = undefined;
+    makeIcon(&art);
+    const logo = try ui.addIcon(&art, 64, 64);
+
     // Header.
     const header = try a.addNode(tree.root, .{
         .direction = .row,
@@ -292,6 +297,7 @@ fn buildUi(a: *App) !void {
             .variant = variant,
         });
     }
+    _ = try ui.add(zigui.Label, header, .{ .text = "zigui", .icon = logo, .icon_size = 20, .style = .{ .shrink = 0 } });
     _ = try a.addNode(header, .{ .grow = 1 }, .{});
     a.filter = try ui.add(zigui.TextField, header, .{
         .style = .{ .width = .px(220), .padding = Edges.xy(8, 0), .shrink = 0 },
@@ -302,6 +308,7 @@ fn buildUi(a: *App) !void {
     _ = try ui.add(zigui.Button, header, .{
         .style = .{ .padding = Edges.xy(14, 0), .shrink = 0 },
         .text = "Disabled",
+        .icon = logo,
         .enabled = false,
         .tooltip = "Disabled widgets can still explain why",
     });

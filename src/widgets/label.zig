@@ -13,6 +13,7 @@ const Style = @import("../core/style.zig").Style;
 const Node = @import("../core/tree.zig").Node;
 
 pub const Text = @import("common.zig").Text;
+const IconId = @import("../core/icon.zig").IconId;
 pub const Align = block.Align;
 
 /// Draws a label (it has no box; the default just picks the text color).
@@ -63,6 +64,10 @@ pub const Label = struct {
         style: Style = .{},
         /// Shown when the pointer rests here (see `Ui.setTooltip`).
         tooltip: []const u8 = "",
+        /// Drawn before the text (see `Ui.addIcon`).
+        icon: IconId = .none,
+        /// Icon height in logical pixels; 0 uses the theme's font size.
+        icon_size: f32 = 0,
         text: []const u8 = "",
         font: Font = .ui,
         size: f32 = 0,
@@ -100,6 +105,12 @@ pub const Label = struct {
 
     pub fn deinit(self: *Label) void {
         self.ui.freeText(&self.props.text);
+    }
+
+    /// Draw `icon` before the text (`.none` removes it); `size` 0 uses the font size.
+    /// `Ui.setIcon` has the rest of the options.
+    pub fn setIcon(self: *Label, icon: IconId, size: f32) void {
+        self.ui.setIcon(self.node, icon, .{ .size = size });
     }
 
     /// Copy `text` into toolkit-owned storage; the caller may free its own copy.

@@ -16,6 +16,7 @@ const Handle = @import("handle.zig").Handle;
 const Tree = @import("tree.zig").Tree;
 const DrawList = @import("draw_list.zig").DrawList;
 const Paint = @import("draw_list.zig").Paint;
+const Color = @import("geometry.zig").Color;
 const Rect = @import("geometry.zig").Rect;
 const layout_mod = @import("layout.zig");
 const PaintCtx = @import("paint_ctx.zig").PaintCtx;
@@ -294,7 +295,9 @@ fn paintSubtree(tree: *Tree, h: Handle, node: *@import("tree.zig").Node, abs: Re
     if (clip_on) try list.pushClip(abs);
     // The painter draws the node's own commands; it may recolor the text.
     if (node.paint_hook) |hook| try hook.run(hook.ctx, &pc);
-    if (node.text) |block| try paintText(block, node.style.padding, &pc);
+    var lead: f32 = 0;
+    if (node.icon) |icon| lead = try paintIcon(icon, node.text, node.style.padding, &pc);
+    if (node.text) |block| try paintText(block, node.style.padding, lead, &pc);
     var it = tree.children(h);
     const child_clip: ?Rect = if (clip_on) (if (clip) |c| intersect(c, abs) else abs) else clip;
     while (it.next()) |c| try paintNode(tree, c, abs.x - node.scroll_x, abs.y - node.scroll_y, list, cache, child_clip);
@@ -302,10 +305,39 @@ fn paintSubtree(tree: *Tree, h: Handle, node: *@import("tree.zig").Node, abs: Re
     if (clip_on) _ = try list.popClip();
 }
 
+/// Draw a node's icon at the start of its icon-and-text group and return how
+/// far the text moves right. The group is aligned like the text (an icon alone
+/// is centered).
+fn paintIcon(icon: @import("tree.zig").NodeIcon, text: ?*const @import("../text/block.zig").TextBlock, padding: @import("style.zig").Edges, pc: *const PaintCtx) Error!f32 {
+    const pad = layout_mod.resolveEdges(padding, null);
+    const content_w = @max(pc.rect.w - pad.l - pad.r, 0);
+    const content_h = @max(pc.rect.h - pad.t - pad.b, 0);
+    const text_w: f32 = if (text) |t| t.width else 0;
+    const lead = icon.width + (if (text_w > 0) icon.gap else 0);
+    const free = content_w - lead - text_w;
+    const dx: f32 = if (text == null or text_w == 0) @max(free / 2, 0) else switch (text.?.align_x) {
+        .start => 0,
+        .center => @max(free / 2, 0),
+        .end => @max(free, 0),
+    };
+    if (!Handle.eql(icon.slot.texture, Handle.invalid)) {
+        var tint: Color = .white;
+        if (icon.follow_text) tint = pc.text_color orelse (if (text) |t| t.color else Color.white);
+        tint.a = @intCast(@as(u16, tint.a) * pc.icon_alpha / 255);
+        try pc.list.image(.{
+            // Whole logical pixels keep small artwork crisp at 1x.
+            .rect = .{ .x = @round(pc.rect.x + pad.l + dx), .y = @round(pc.rect.y + pad.t + (content_h - icon.height) / 2), .w = icon.width, .h = icon.height },
+            .texture = icon.slot.texture,
+            .tint = tint,
+        });
+    }
+    return lead;
+}
+
 /// Draw a node's text block in its content box: vertically centered, aligned
 /// horizontally per the block. Text wider than the box is clipped to it.
 /// Colors come from the painter's overrides, else from the block.
-fn paintText(block: *const @import("../text/block.zig").TextBlock, padding: @import("style.zig").Edges, pc: *const PaintCtx) Error!void {
+fn paintText(block: *const @import("../text/block.zig").TextBlock, padding: @import("style.zig").Edges, lead: f32, pc: *const PaintCtx) Error!void {
     const list = pc.list;
     const abs = pc.rect;
     const decor = block.decor;
@@ -317,7 +349,7 @@ fn paintText(block: *const @import("../text/block.zig").TextBlock, padding: @imp
         .w = @max(abs.w - pad.l - pad.r, 0),
         .h = @max(abs.h - pad.t - pad.b, 0),
     };
-    const free = content.w - block.width;
+    const free = content.w - lead - block.width;
     const dx: f32 = switch (block.align_x) {
         .start => 0,
         .center => @max(free / 2, 0),
@@ -325,11 +357,11 @@ fn paintText(block: *const @import("../text/block.zig").TextBlock, padding: @imp
     };
     const gap = block.line_height - block.ascent - block.descent;
     const baseline = content.y + (content.h - block.line_height) / 2 + gap / 2 + block.ascent;
-    const origin_x = content.x + dx - decor.scroll_x;
+    const origin_x = content.x + lead + dx - decor.scroll_x;
     const line_top = content.y + (content.h - block.line_height) / 2;
     const bounds: Rect = .{ .x = origin_x, .y = baseline - block.ascent, .w = block.width, .h = block.line_height };
 
-    const clip = block.width > content.w or decor.active();
+    const clip = lead + block.width > content.w or decor.active();
     if (clip) try list.pushClip(content);
     if (decor.sel_on and decor.sel_x1 > decor.sel_x0) {
         try list.fillRect(.{ .x = origin_x + decor.sel_x0, .y = line_top, .w = decor.sel_x1 - decor.sel_x0, .h = block.line_height }, Paint.solid(pc.selection_color));
@@ -348,7 +380,6 @@ fn paintText(block: *const @import("../text/block.zig").TextBlock, padding: @imp
 }
 
 test "paints backgrounds in tree order with absolute coordinates" {
-    const Color = @import("geometry.zig").Color;
     const Layout = @import("layout.zig").Layout;
     const Length = @import("length.zig").Length;
 

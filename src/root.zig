@@ -85,6 +85,7 @@ pub const software = @import("render/software.zig");
 pub const render_backend = @import("render/backend.zig");
 pub const software_backend = @import("render/software_backend.zig");
 pub const png = @import("render/png.zig");
+pub const IconId = @import("core/icon.zig").IconId;
 pub const shadow = @import("core/shadow.zig");
 pub const draw_list = @import("core/draw_list.zig");
 

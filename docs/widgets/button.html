@@ -42,4 +42,16 @@ _ = try ui.add(zigui.Button, toolbar, .{ .text = "Save", .command = "file.save" 
 <pre><code>b.props.colors = .{ .normal = c, .hover = c, .pressed = c, .disabled = c, .border = zigui.Color.white, .border_width = 1 };</code></pre>
 <h2>Document</h2>
 <pre><code>.{ .type = "button", .id = "ok", .props = .{ .text = "OK", .variant = .primary }, .on = .{ .click = "confirm" } }</code></pre>
+<h2 id="icons">Icons</h2>
+<pre><code>const save_icon = try ui.addIconPng(@embedFile("icons/save.png"));   // once per image
+_ = try ui.add(Button, bar, .{ .text = "Save", .icon = save_icon });
+_ = try ui.add(Button, bar, .{ .icon = save_icon, .icon_size = 20, .tooltip = "Save" });   // icon only
+button.setIcon(.none, 0);                                              // remove
+ui.setIcon(any_node, save_icon, .{ .size = 16, .gap = 4, .follow_text = true });</code></pre>
+<p>The icon sits before the text and the pair is aligned like the text; an icon alone is centered. <code>Label</code> takes the same options. <code>addIcon(rgba, w, h)</code> takes raw pixels, <code>addIconPng</code> a PNG (up to 8 bits per channel, not interlaced). Icons are kept until the <code>Ui</code> is destroyed. <code>follow_text</code> tints white artwork with the text color. A disabled button dims its icon.</p>
+<ul>
+<li>Icons are textures, so they are drawn when you render with <code>ui.renderFrame</code> (software or GPU backend). With a bare <code>software.render</code> call they take their space but draw nothing.</li>
+<li>Scaling is bilinear: supply about twice the drawn size for HiDPI, not many times more.</li>
+<li>Give an icon-only button an accessible name (<code>ui.tree.setLabel</code>).</li>
+</ul>
 </main><script src="../nav.js"></script></body></html>

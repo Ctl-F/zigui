@@ -31,6 +31,7 @@ pub const Variant = enum { normal, primary, danger, flat };
 pub const Painter = *const fn (ctx: *PaintCtx, b: *const Button) paint_ctx.Error!void;
 
 pub const Text = @import("common.zig").Text;
+const IconId = @import("../core/icon.zig").IconId;
 
 /// A button's link to a command: clicking the button runs the command.
 pub const CommandLink = struct {
@@ -87,6 +88,10 @@ pub const Button = struct {
         style: Style = .{},
         /// Shown when the pointer rests here (see `Ui.setTooltip`).
         tooltip: []const u8 = "",
+        /// Drawn before the text (see `Ui.addIcon`).
+        icon: IconId = .none,
+        /// Icon height in logical pixels; 0 uses the theme's font size.
+        icon_size: f32 = 0,
         text: []const u8 = "",
         variant: Variant = .normal,
         enabled: bool = true,
@@ -135,6 +140,12 @@ pub const Button = struct {
     }
 
     // ---- setters ----------------------------------------------------------
+
+    /// Draw `icon` before the text (`.none` removes it); `size` 0 uses the font size.
+    /// `Ui.setIcon` has the rest of the options.
+    pub fn setIcon(self: *Button, icon: IconId, size: f32) void {
+        self.ui.setIcon(self.node, icon, .{ .size = size });
+    }
 
     /// Copy `text` into toolkit-owned storage; the caller may free its own copy.
     pub fn setText(self: *Button, text: []const u8) !void {
@@ -289,4 +300,5 @@ pub fn defaultPainter(pc: *PaintCtx, b: *const Button) paint_ctx.Error!void {
         .radius = theme.corner_radius,
     });
     pc.text_color = if (b.props.enabled) c.text else c.text_disabled;
+    if (!b.props.enabled) pc.icon_alpha = 110;
 }

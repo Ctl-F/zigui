@@ -63,6 +63,8 @@ const SplitView = split_mod.SplitView;
 const TreeView = @import("../widgets/tree_view.zig").TreeView;
 const menu_mod = @import("../widgets/menu.zig");
 const popup_mod = @import("../widgets/popup.zig");
+const png = @import("../render/png.zig");
+pub const IconId = @import("icon.zig").IconId;
 const Select = @import("../widgets/select.zig").Select;
 const TabPanel = @import("../widgets/tab_panel.zig").TabPanel;
 const Dock = @import("../widgets/dock.zig").Dock;
@@ -136,6 +138,9 @@ pub const Ui = struct {
     tooltip_shown: ?*popup_mod.Popup = null,
     /// How long the pointer rests before a tooltip shows.
     tooltip_delay_ms: u64 = 500,
+    /// Bitmaps registered with `addIcon`; the renderer that holds their textures.
+    icons: std.ArrayListUnmanaged(*tree_mod.IconSlot) = .empty,
+    icon_backend: ?*anyopaque = null,
     next_timer: u32 = 1,
     /// The widget whose press just closed a menu; it must not reopen it on the click.
     menu_suppress: Handle = Handle.invalid,
@@ -239,6 +244,12 @@ pub const Ui = struct {
         if (self.menu) |m| m.close();
         if (self.popup) |p| p.close();
         if (self.tip) |p| p.close();
+        // Textures belong to the backend (which may already be gone).
+        for (self.icons.items) |slot| {
+            self.gpa.free(slot.rgba);
+            self.gpa.destroy(slot);
+        }
+        self.icons.deinit(self.gpa);
         var tips = self.tooltips.valueIterator();
         while (tips.next()) |v| self.gpa.free(v.*);
         self.tooltips.deinit(self.gpa);
@@ -323,6 +334,9 @@ pub const Ui = struct {
         node.widget_type = typeTag(W);
         try w.apply(opts);
         if (comptime @hasField(W.Options, "tooltip")) try self.setTooltip(node_h, opts.tooltip);
+        if (comptime @hasField(W.Options, "icon")) {
+            if (opts.icon != .none) self.setIcon(node_h, opts.icon, .{ .size = opts.icon_size });
+        }
         // Widgets that draw a rounded box get the theme's inner spacing unless
         // the caller chose a padding (all zero means unset).
         if (comptime @hasDecl(W, "themePadding")) {
@@ -534,7 +548,7 @@ pub const Ui = struct {
             .src_ptr = @intFromPtr(src.ptr),
             .src_len = src.len,
         }) catch return;
-        node.intrinsic = .{ .w = r.width, .h = m.lineHeight() };
+        applyIntrinsic(node);
         self.tree.markDirty(h, DirtyFlags.layout_and_paint);
     }
 
@@ -616,6 +630,97 @@ pub const Ui = struct {
     /// `widgets/popup.zig`). Replaces any popup that is open.
     pub fn showPopup(self: *Ui, rows: []const popup_mod.Row, opts: popup_mod.Options) !void {
         try popup_mod.Popup.open(self, rows, opts);
+    }
+
+    // ---- icons ------------------------------------------------------------------------
+
+    pub const IconOptions = struct {
+        /// Height in logical pixels (the width keeps the aspect); 0 uses the theme's font size.
+        size: f32 = 0,
+        gap: f32 = 6,
+        /// Tint with the text color: for white monochrome artwork.
+        follow_text: bool = false,
+    };
+
+    /// Register straight-alpha RGBA8 pixels as an icon (copied; kept until the
+    /// `Ui` is gone, so register each image once). For crisp results on HiDPI
+    /// screens supply about twice the size you draw it at.
+    pub fn addIcon(self: *Ui, rgba: []const u8, width: u32, height: u32) !IconId {
+        if (width == 0 or height == 0 or rgba.len != @as(usize, width) * height * 4) return error.BadIcon;
+        const slot = try self.gpa.create(tree_mod.IconSlot);
+        errdefer self.gpa.destroy(slot);
+        slot.* = .{ .rgba = try self.gpa.dupe(u8, rgba), .width = width, .height = height };
+        errdefer self.gpa.free(slot.rgba);
+        try self.icons.append(self.gpa, slot);
+        return @enumFromInt(self.icons.items.len);
+    }
+
+    /// `addIcon` from the bytes of a PNG file (see `png.decode`).
+    pub fn addIconPng(self: *Ui, bytes: []const u8) !IconId {
+        const img = try png.decode(self.gpa, bytes);
+        defer img.deinit(self.gpa);
+        return self.addIcon(img.rgba, img.width, img.height);
+    }
+
+    /// Draw `id` before the text of node `h` (`.none` removes it). Works on any
+    /// node that lays out as a leaf: buttons, labels, plain nodes.
+    pub fn setIcon(self: *Ui, h: Handle, id: IconId, opts: IconOptions) void {
+        const node = self.tree.get(h) orelse return;
+        const index = @intFromEnum(id);
+        if (index == 0 or index > self.icons.items.len) {
+            if (node.icon == null) return;
+            node.icon = null;
+        } else {
+            const slot = self.icons.items[index - 1];
+            const height = if (opts.size > 0) opts.size else self.theme.font_size;
+            node.icon = .{
+                .slot = slot,
+                .height = height,
+                .width = height * @as(f32, @floatFromInt(slot.width)) / @as(f32, @floatFromInt(slot.height)),
+                .gap = opts.gap,
+                .follow_text = opts.follow_text,
+            };
+        }
+        applyIntrinsic(node);
+        self.tree.markDirty(h, DirtyFlags.layout_and_paint);
+    }
+
+    /// A leaf's content size: its text, with its icon before it.
+    fn applyIntrinsic(node: *tree_mod.Node) void {
+        var size: geometry.Size = .{};
+        if (node.text) |t| size = .{ .w = t.width, .h = t.line_height };
+        if (node.icon) |icon| {
+            size.w += icon.width + (if (size.w > 0) icon.gap else 0);
+            size.h = @max(size.h, icon.height);
+        }
+        node.intrinsic = size;
+    }
+
+    /// Give every icon a texture in `be` (again, if the renderer changed).
+    fn uploadIcons(self: *Ui, be: render_backend.Backend) void {
+        if (self.icons.items.len == 0) return;
+        if (self.icon_backend != be.ctx) {
+            self.icon_backend = be.ctx;
+            for (self.icons.items) |slot| slot.texture = Handle.invalid;
+        }
+        if (!be.caps().textures) return;
+        var uploaded = false;
+        for (self.icons.items) |slot| {
+            if (!slot.texture.eql(Handle.invalid)) continue;
+            const id = be.createTexture(.{ .width = slot.width, .height = slot.height }) catch continue;
+            be.updateTexture(id, .{ .x = 0, .y = 0, .w = slot.width, .h = slot.height }, slot.rgba, @as(usize, slot.width) * 4) catch {
+                be.destroyTexture(id);
+                continue;
+            };
+            slot.texture = id;
+            uploaded = true;
+        }
+        // Recorded paint refers to the old (or no) textures.
+        if (uploaded) {
+            self.paint_cache.deinit();
+            self.paint_cache = paint.Cache.init(self.gpa);
+            self.tree.markDirty(self.tree.root, DirtyFlags.paint_only);
+        }
     }
 
     // ---- tooltips on widgets ----------------------------------------------------------
@@ -1044,6 +1149,7 @@ pub const Ui = struct {
     /// call does no drawing.
     pub fn renderFrame(self: *Ui, be: render_backend.Backend, list: *DrawList, o: RenderOptions) !void {
         self.backend = be;
+        self.uploadIcons(be);
         const scale = if (o.scale > 0) o.scale else 1;
         const logical: geometry.Size = .{
             .w = @as(f32, @floatFromInt(o.pixel_w)) / scale,
@@ -1507,6 +1613,38 @@ test "a tooltip shows after the pointer rests, closes on press or leave, and goe
     try std.testing.expectEqual(@as(u32, 1), ui.tooltips.count());
     try ui.setTooltip(b.node, "");
     try std.testing.expectEqual(@as(u32, 0), ui.tooltips.count());
+}
+
+test "an icon takes its space beside the text and is drawn by the renderer" {
+    const sw = @import("../render/software_backend.zig");
+    const t = try TextHarness.init();
+    defer t.deinit();
+    const ui = &t.h.ui;
+    const red = [_]u8{ 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255 };
+    const icon = try ui.addIcon(&red, 2, 2);
+    try std.testing.expectError(error.BadIcon, ui.addIcon(&red, 3, 3));
+    const plain = try ui.add(Label, ui.tree.root, .{ .text = "Mi" });
+    const with = try ui.add(Label, ui.tree.root, .{ .text = "Mi", .icon = icon, .icon_size = 16 });
+    const alone = try ui.add(Button, ui.tree.root, .{ .icon = icon, .icon_size = 16 });
+    try t.h.frame();
+    const pr = ui.tree.get(plain.node).?.rect;
+    const wr = ui.tree.get(with.node).?.rect;
+    try std.testing.expectApproxEqAbs(pr.w + 16 + 6, wr.w, 0.01);
+    try std.testing.expect(ui.tree.get(alone.node).?.rect.w >= 16);
+
+    var sb = try sw.SoftwareBackend.init(std.testing.allocator, null);
+    defer sb.deinit();
+    try ui.renderFrame(sb.backend(), &t.h.list, .{ .pixel_w = 400, .pixel_h = 100, .clear = geometry.Color.black });
+    const img = try sb.backend().readback(std.testing.allocator);
+    defer img.deinit(std.testing.allocator);
+    const at = ui.tree.absoluteRect(with.node).?;
+    const x: usize = @intFromFloat(at.x + 8);
+    const y: usize = @intFromFloat(at.y + at.h / 2);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, img.rgba[(y * 400 + x) * 4 ..][0..4]);
+
+    with.setIcon(.none, 0);
+    try t.h.frame();
+    try std.testing.expectApproxEqAbs(pr.w, ui.tree.get(with.node).?.rect.w, 0.01);
 }
 
 test "a label measures its text and lays out at that size" {

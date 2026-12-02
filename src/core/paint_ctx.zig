@@ -22,6 +22,8 @@ pub const PaintCtx = struct {
     /// If set, the node's text is drawn in this color instead of the color it
     /// was shaped with. Painters use it to react to state (disabled, hovered).
     text_color: ?Color = null,
+    /// Opacity of the node's icon; painters lower it for disabled widgets.
+    icon_alpha: u8 = 255,
     /// Colors for a text field's selection highlight and caret. Transparent
     /// (the default) draws nothing.
     selection_color: Color = Color.transparent,

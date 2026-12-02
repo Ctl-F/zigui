@@ -681,6 +681,9 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
 - Tooltips belong to the `Ui`, not to widgets: `setTooltip(node, text)` works on
   any node, one place handles delay and dismissal, and they reuse the `tip`
   popup that editor hovers use (whichever is already showing wins).
+- Icons are node data, not a widget: the `Ui` keeps the bitmaps, uploads them as
+  textures to whichever backend renders, and the paint pass draws one before a
+  node's text, so any leaf node can have one.
 
 ## Next steps
 
