@@ -85,6 +85,8 @@ pub const Button = struct {
     /// What `Ui.add(Button, parent, .{ ... })` accepts.
     pub const Options = struct {
         style: Style = .{},
+        /// Shown when the pointer rests here (see `Ui.setTooltip`).
+        tooltip: []const u8 = "",
         text: []const u8 = "",
         variant: Variant = .normal,
         enabled: bool = true,

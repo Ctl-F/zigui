@@ -77,6 +77,8 @@ pub const Select = struct {
 
     pub const Options = struct {
         style: Style = .{},
+        /// Shown when the pointer rests here (see `Ui.setTooltip`).
+        tooltip: []const u8 = "",
         /// The options (copied). Use `props.options` / the document for the
         /// newline-separated form.
         items: []const []const u8 = &.{},

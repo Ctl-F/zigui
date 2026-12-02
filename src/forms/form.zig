@@ -5,7 +5,7 @@
 //! colors, lengths, and strings text fields, an optional a "Set" toggle plus the
 //! control, and a nested struct or array an indented group. Field defaults are
 //! the initial values (or pass `initial`). A `pub const ui` block on `T` supplies
-//! labels, tooltips-to-be, min and max, and `hidden`/`readonly`.
+//! labels, tooltips, min and max, and `hidden`/`readonly`.
 //!
 //! The form is non-blocking: create it, then poll `state` each frame. A
 //! blocking `prompt` needs the platform's event loop and lives with the
@@ -470,9 +470,10 @@ pub fn Form(comptime T: type) type {
             return self.selected(f);
         }
 
-        fn labelCell(self: *Self, row: Handle, text: []const u8) !void {
+        fn labelCell(self: *Self, row: Handle, text: []const u8, tooltip: ?[]const u8) !void {
             _ = try self.ui.add(Label, row, .{
                 .text = text,
+                .tooltip = tooltip orelse "",
                 .style = .{ .width = Length.px(self.opts.label_width), .shrink = 0 },
             });
         }
@@ -512,7 +513,7 @@ pub fn Form(comptime T: type) type {
                 .optional => {
                     const col = try self.node(parent, .{ .direction = .column, .gap = Length.px(2) });
                     const row = try self.node(col, .{ .direction = .row, .gap = Length.px(8), .align_items = .center });
-                    try self.labelCell(row, label);
+                    try self.labelCell(row, label, meta.tooltip);
                     const present = schema.isPresent(self.root_type, self.base, path) catch false;
                     const pb = try self.bind(.presence, path, ty, meta);
                     pb.button = try self.ui.add(Button, row, .{
@@ -537,7 +538,7 @@ pub fn Form(comptime T: type) type {
                     if (!ty.isLeaf()) return;
                     const col = try self.node(parent, .{ .direction = .column, .gap = Length.px(2) });
                     const row = try self.node(col, .{ .direction = .row, .gap = Length.px(8), .align_items = .center });
-                    try self.labelCell(row, label);
+                    try self.labelCell(row, label, meta.tooltip);
                     try self.leafControl(col, row, path, ty, meta);
                 },
             }

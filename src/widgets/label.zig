@@ -61,6 +61,8 @@ pub const Label = struct {
 
     pub const Options = struct {
         style: Style = .{},
+        /// Shown when the pointer rests here (see `Ui.setTooltip`).
+        tooltip: []const u8 = "",
         text: []const u8 = "",
         font: Font = .ui,
         size: f32 = 0,

@@ -33,5 +33,11 @@ try ui.showTip("Returns the length.\nO(1)", anchor_rect);   // a tooltip, one la
 <li><code>Ui.showPopup(rows, opts)</code>, <code>showTip(text, anchor)</code>, <code>showTipOpts(text, anchor, .{above, mark_start, mark_end})</code>, <code>hideTip()</code>, <code>tipOpen()</code>, <code>hidePopup()</code>, <code>popupOpen()</code>, <code>popupMove(delta)</code> (wraps), <code>popupPick() bool</code>.</li>
 <li><code>ui.popup</code> (the open <code>Popup</code>, or null): <code>count()</code>, <code>selectedIndex()</code>, <code>selectIndex(i)</code>, <code>userOf(i)</code>.</li>
 </ul>
+<h2 id="tooltips">Tooltips on widgets</h2>
+<pre><code>const save = try ui.add(Button, bar, .{ .text = "Save", .tooltip = "Write the file (Ctrl+S)" });
+try ui.setTooltip(any_node, "First line\nSecond line");   // any node, copied
+try ui.setTooltip(any_node, "");                          // remove
+ui.tooltip_delay_ms = 500;                                // how long the pointer rests</code></pre>
+<p><code>Button</code>, <code>Label</code>, <code>TextField</code> and <code>Select</code> take <code>.tooltip</code> in their options; <code>setTooltip</code> works on any node, including containers (the nearest node with one wins) and disabled widgets. A tooltip closes on a press, the wheel, a key, or when the pointer leaves, and comes back after the pointer leaves and returns. It does not open over a menu, a suggestion list or another hint. It needs the app to call <code>ui.tick</code> and honour <code>ui.nextWakeMs</code>, which timers already require. <a href="../forms.html">Forms</a> show a field's <code>tooltip</code> metadata on its label.</p>
 <p>Code-only (not a toolbox widget). <a href="completion.html">Completion</a> is built on it.</p>
 </main><script src="../nav.js"></script></body></html>

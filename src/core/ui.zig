@@ -129,6 +129,13 @@ pub const Ui = struct {
     /// suggestion list and a hint can show together).
     tip: ?*popup_mod.Popup = null,
     timers: std.ArrayListUnmanaged(Timer) = .empty,
+    /// Tooltip text by node (see `setTooltip`), and the one the pointer is on.
+    tooltips: std.AutoHashMapUnmanaged(Handle, []u8) = .empty,
+    tooltip_owner: Handle = Handle.invalid,
+    tooltip_timer: ?TimerId = null,
+    tooltip_shown: ?*popup_mod.Popup = null,
+    /// How long the pointer rests before a tooltip shows.
+    tooltip_delay_ms: u64 = 500,
     next_timer: u32 = 1,
     /// The widget whose press just closed a menu; it must not reopen it on the click.
     menu_suppress: Handle = Handle.invalid,
@@ -232,6 +239,9 @@ pub const Ui = struct {
         if (self.menu) |m| m.close();
         if (self.popup) |p| p.close();
         if (self.tip) |p| p.close();
+        var tips = self.tooltips.valueIterator();
+        while (tips.next()) |v| self.gpa.free(v.*);
+        self.tooltips.deinit(self.gpa);
         self.timers.deinit(self.gpa);
         for (self.menu_closed.items) |m| m.destroyClosed();
         self.menu_closed.deinit(self.gpa);
@@ -312,6 +322,7 @@ pub const Ui = struct {
         node.widget = w;
         node.widget_type = typeTag(W);
         try w.apply(opts);
+        if (comptime @hasField(W.Options, "tooltip")) try self.setTooltip(node_h, opts.tooltip);
         // Widgets that draw a rounded box get the theme's inner spacing unless
         // the caller chose a padding (all zero means unset).
         if (comptime @hasDecl(W, "themePadding")) {
@@ -563,6 +574,7 @@ pub const Ui = struct {
     pub fn pointerMove(self: *Ui, x: f32, y: f32) void {
         const t0 = self.nowNs();
         self.input.pointerMove(&self.tree, x, y);
+        self.trackTooltip();
         self.endHandler(t0, "pointer_move");
     }
 
@@ -575,6 +587,7 @@ pub const Ui = struct {
     pub fn pointerButtonEx(self: *Ui, x: f32, y: f32, btn: u32, down: bool, clicks: u32) void {
         const t0 = self.nowNs();
         if (down) {
+            self.dismissTooltip();
             self.shortcuts.clearPending();
             self.menu_suppress = Handle.invalid;
             if (self.menu) |m| {
@@ -603,6 +616,98 @@ pub const Ui = struct {
     /// `widgets/popup.zig`). Replaces any popup that is open.
     pub fn showPopup(self: *Ui, rows: []const popup_mod.Row, opts: popup_mod.Options) !void {
         try popup_mod.Popup.open(self, rows, opts);
+    }
+
+    // ---- tooltips on widgets ----------------------------------------------------------
+
+    /// Show `text` (lines split on `\n`, copied) when the pointer rests on `h`
+    /// or anything inside it. Works for any node, disabled widgets included;
+    /// the nearest node with a tooltip wins. Empty `text` removes it.
+    pub fn setTooltip(self: *Ui, h: Handle, text: []const u8) !void {
+        const node = self.tree.get(h) orelse return;
+        if (text.len == 0) {
+            if (self.tooltips.fetchRemove(h)) |kv| self.gpa.free(kv.value);
+            if (Handle.eql(self.tooltip_owner, h)) self.dropTooltip();
+            return;
+        }
+        const copy = try self.gpa.dupe(u8, text);
+        errdefer self.gpa.free(copy);
+        const slot = try self.tooltips.getOrPut(self.gpa, h);
+        if (slot.found_existing) self.gpa.free(slot.value_ptr.*);
+        slot.value_ptr.* = copy;
+        node.flags.interactive = true; // so the pointer can rest on a label
+        // A tooltip on screen shows the new text the next time.
+        if (Handle.eql(self.tooltip_owner, h)) self.dropTooltip();
+    }
+
+    /// The tooltip of `h` itself, or null.
+    pub fn tooltipOf(self: *const Ui, h: Handle) ?[]const u8 {
+        return self.tooltips.get(h);
+    }
+
+    /// Close a tooltip that is showing (or about to). It returns after the
+    /// pointer leaves the node and comes back.
+    pub fn dismissTooltip(self: *Ui) void {
+        if (self.tooltip_timer) |t| self.cancelTimer(t);
+        self.tooltip_timer = null;
+        // Only close the tip if it is still ours (an editor hover may have replaced it).
+        if (self.tooltip_shown) |p| if (self.tip == p) p.close();
+        self.tooltip_shown = null;
+    }
+
+    fn dropTooltip(self: *Ui) void {
+        self.dismissTooltip();
+        self.tooltip_owner = Handle.invalid;
+    }
+
+    /// Follow the pointer: which node's tooltip is it resting on?
+    fn trackTooltip(self: *Ui) void {
+        if (self.tooltips.count() == 0 and !self.tree.isValid(self.tooltip_owner)) return;
+        var owner = Handle.invalid;
+        var cur = self.input.hover;
+        while (self.tree.get(cur)) |n| : (cur = n.parent) {
+            if (self.tooltips.contains(cur)) {
+                owner = cur;
+                break;
+            }
+        }
+        if (Handle.eql(owner, self.tooltip_owner)) return;
+        self.dropTooltip();
+        self.tooltip_owner = owner;
+        // Not while a button is held (dragging).
+        if (!self.tree.isValid(owner) or self.tree.isValid(self.input.pressed)) return;
+        self.tooltip_timer = self.setTimer(self.tooltip_delay_ms, .bind(self, onTooltipTimer)) catch null;
+    }
+
+    fn onTooltipTimer(self: *Ui, _: *event_types.Event) void {
+        self.tooltip_timer = null;
+        const owner = self.tooltip_owner;
+        const text = self.tooltips.get(owner) orelse return;
+        if (!self.tree.isValid(owner) or !self.tree.isVisible(owner)) return;
+        // A menu, a suggestion list or another hint has priority.
+        if (self.menu != null or self.popup != null or self.tip != null) return;
+        const anchor = self.tree.absoluteRect(owner) orelse return;
+        self.showTip(text, anchor) catch return;
+        self.tooltip_shown = self.tip;
+    }
+
+    /// Forget tooltips of nodes that are gone, and close one whose node vanished.
+    fn pruneTooltips(self: *Ui) void {
+        if (self.tree.isValid(self.tooltip_owner)) {
+            if (!self.tree.isVisible(self.tooltip_owner)) self.dropTooltip();
+        } else if (!self.tooltip_owner.eql(Handle.invalid)) self.dropTooltip();
+        if (self.tooltips.count() == 0) return;
+        var dead: [16]Handle = undefined;
+        var n: usize = 0;
+        var it = self.tooltips.keyIterator();
+        while (it.next()) |k| {
+            if (n == dead.len) break; // the rest next frame
+            if (!self.tree.isValid(k.*)) {
+                dead[n] = k.*;
+                n += 1;
+            }
+        }
+        for (dead[0..n]) |h| if (self.tooltips.fetchRemove(h)) |kv| self.gpa.free(kv.value);
     }
 
     /// Show a tooltip with `text` (one label per line) beside `anchor`.
@@ -666,16 +771,19 @@ pub const Ui = struct {
     /// The pointer left the window: clear hover.
     pub fn pointerLeft(self: *Ui) void {
         self.input.pointerLeft(&self.tree);
+        self.trackTooltip();
     }
 
     pub fn wheel(self: *Ui, x: f32, y: f32, dx: f32, dy: f32) void {
         const t0 = self.nowNs();
+        self.dismissTooltip();
         self.input.wheel(&self.tree, x, y, dx, dy);
         self.endHandler(t0, "wheel");
     }
 
     /// Wheel scroll at the last known pointer position (positive `dy` = up).
     pub fn wheelAtPointer(self: *Ui, dx: f32, dy: f32) void {
+        self.dismissTooltip();
         self.input.wheel(&self.tree, self.input.pointer_x, self.input.pointer_y, dx, dy);
     }
 
@@ -683,6 +791,7 @@ pub const Ui = struct {
     /// focused node (capture, target, bubble), then shortcuts, then Tab focus
     /// movement. Returns true if anything used the key.
     pub fn keyHandled(self: *Ui, k: keys.Key, mods: keys.Mods, down: bool, repeat: bool) bool {
+        if (down) self.dismissTooltip();
         const t0 = self.nowNs();
         const used = self.input.keyEx(&self.tree, k, mods, down, repeat, 0, 0, .{ .ctx = self, .run = shortcutHook });
         self.endHandler(t0, "key");
@@ -1041,6 +1150,7 @@ pub const Ui = struct {
             var tp = self.tab_panels.iterator();
             while (tp.next()) |e| e.ptr.rebuildIfDirty();
         }
+        self.pruneTooltips(); // first: closing a tip destroys widgets
         self.sweep(&self.buttons);
         self.sweep(&self.labels);
         self.sweep(&self.fields);
@@ -1352,6 +1462,52 @@ const TextHarness = struct {
         std.testing.allocator.destroy(self);
     }
 };
+
+test "a tooltip shows after the pointer rests, closes on press or leave, and goes with its node" {
+    const t = try TextHarness.init();
+    defer t.deinit();
+    const ui = &t.h.ui;
+    const b = try ui.add(Button, ui.tree.root, .{ .text = "Save", .tooltip = "Write the file", .style = .{ .width = Length.px(80), .height = Length.px(30) } });
+    const l = try ui.add(Label, ui.tree.root, .{ .text = "Plain label", .style = .{ .width = Length.px(80), .height = Length.px(30) } });
+    try ui.setTooltip(l.node, "Labels too");
+    try t.h.frame();
+    const br = ui.tree.absoluteRect(b.node).?;
+    const lr = ui.tree.absoluteRect(l.node).?;
+
+    _ = ui.tick(1000);
+    ui.pointerMove(br.x + 5, br.y + 5);
+    _ = ui.tick(1000 + ui.tooltip_delay_ms - 1);
+    try std.testing.expect(!ui.tipOpen());
+    try std.testing.expect(ui.nextWakeMs() != null);
+    _ = ui.tick(1000 + ui.tooltip_delay_ms);
+    try std.testing.expect(ui.tipOpen());
+    // A press closes it, and it stays closed while the pointer stays.
+    ui.pointerButton(br.x + 5, br.y + 5, 1, true);
+    ui.pointerButton(br.x + 5, br.y + 5, 1, false);
+    try std.testing.expect(!ui.tipOpen());
+    ui.pointerMove(br.x + 8, br.y + 5);
+    _ = ui.tick(5000);
+    try std.testing.expect(!ui.tipOpen());
+    try std.testing.expectEqual(@as(u32, 1), b.out.click_count);
+
+    // The label next to it; leaving the window closes it.
+    ui.pointerMove(lr.x + 5, lr.y + 5);
+    _ = ui.tick(9000);
+    try std.testing.expect(ui.tipOpen());
+    ui.pointerLeft();
+    try std.testing.expect(!ui.tipOpen());
+
+    // Removing the node removes its tooltip.
+    ui.pointerMove(lr.x + 5, lr.y + 5);
+    _ = ui.tick(12000);
+    try std.testing.expect(ui.tipOpen());
+    _ = ui.tree.destroySubtree(l.node);
+    try t.h.frame();
+    try std.testing.expect(!ui.tipOpen());
+    try std.testing.expectEqual(@as(u32, 1), ui.tooltips.count());
+    try ui.setTooltip(b.node, "");
+    try std.testing.expectEqual(@as(u32, 0), ui.tooltips.count());
+}
 
 test "a label measures its text and lays out at that size" {
     const t = try TextHarness.init();

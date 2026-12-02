@@ -18,7 +18,7 @@
 //!
 //! Env (for headless checks, with SDL_VIDEODRIVER=dummy):
 //!   ZIGUI_SCRIPT="move 100 20;click 60 20"   feed input after the first frame:
-//!       move X Y | click X Y | press X Y | type TEXT | key [ctrl+][shift+]NAME
+//!       move X Y | click X Y | press X Y | type TEXT | key [ctrl+][shift+]NAME | wait MS
 //!   ZIGUI_SCREENSHOT=out.png                 write a PNG of the final frame and exit
 
 const std = @import("std");
@@ -284,8 +284,10 @@ fn buildUi(a: *App) !void {
         .shrink = 0,
     }, .{ .background = rgb(0x2b2d30) });
     const variants = [_]zigui.button.Variant{ .primary, .normal, .normal };
-    for (&a.buttons, variants) |*slot, variant| {
+    const tips = [_][]const u8{ "Add a card to the board", "Remove the last card", "Show or hide the file list" };
+    for (&a.buttons, variants, tips) |*slot, variant, tip| {
         slot.* = try ui.add(zigui.Button, header, .{
+            .tooltip = tip,
             .style = .{ .padding = Edges.xy(14, 0), .shrink = 0 },
             .variant = variant,
         });
@@ -301,6 +303,7 @@ fn buildUi(a: *App) !void {
         .style = .{ .padding = Edges.xy(14, 0), .shrink = 0 },
         .text = "Disabled",
         .enabled = false,
+        .tooltip = "Disabled widgets can still explain why",
     });
 
     // Body.
@@ -599,7 +602,11 @@ pub fn main(init: std.process.Init) !void {
         // scripted input, then let the loop redraw once more and finish.
         if (screenshot != null) {
             if (script.next()) |cmd| {
-                Script.runOne(&ui, cmd);
+                const verb = std.mem.trim(u8, cmd, " ");
+                if (std.mem.startsWith(u8, verb, "wait ")) {
+                    // Jump the UI clock ahead so timers (tooltips) fire.
+                    _ = ui.tick(ui.now_ms + (std.fmt.parseInt(u64, verb[5..], 10) catch 0));
+                } else Script.runOne(&ui, cmd);
                 continue;
             }
             const path = screenshot.?;

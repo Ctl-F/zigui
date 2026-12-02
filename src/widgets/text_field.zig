@@ -111,6 +111,8 @@ pub const TextField = struct {
 
     pub const Options = struct {
         style: Style = .{},
+        /// Shown when the pointer rests here (see `Ui.setTooltip`).
+        tooltip: []const u8 = "",
         /// Initial content (not counted as an edit).
         text: []const u8 = "",
         placeholder: []const u8 = "",

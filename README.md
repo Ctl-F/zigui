@@ -52,7 +52,7 @@ Headless demo runs (no window needed):
 ```
 SDL_VIDEODRIVER=dummy ZIGUI_SCREENSHOT=out.png ./zig-out/bin/demo
 SDL_VIDEODRIVER=dummy ZIGUI_SCRIPT="click 700 22;type lay;key enter" ZIGUI_SCREENSHOT=out.png ./zig-out/bin/demo
-# script verbs: move X Y | click X Y | press X Y | type TEXT | key [ctrl+][shift+]NAME
+# script verbs: move X Y | click X Y | press X Y | type TEXT | key [ctrl+][shift+]NAME | wait MS
 ```
 
 ### Platforms
@@ -678,6 +678,9 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
 - Window icons come from RGBA pixels (`sdl.Window.setIcon`), with a small PNG
   decoder in `render/png.zig` so no image library is needed. `sdl.setAppId`
   covers desktops that take the icon from a `.desktop` file instead.
+- Tooltips belong to the `Ui`, not to widgets: `setTooltip(node, text)` works on
+  any node, one place handles delay and dismissal, and they reuse the `tip`
+  popup that editor hovers use (whichever is already showing wins).
 
 ## Next steps
 
