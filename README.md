@@ -675,6 +675,9 @@ examples/              demo.zig (IDE-style demo), dedit.zig (minimal editor)
   (seen under wine): `Dir.access` misses nested files under a folder handle (use
   `statFile`), and listing one folder handle twice can miss renames (open a fresh
   handle).
+- Window icons come from RGBA pixels (`sdl.Window.setIcon`), with a small PNG
+  decoder in `render/png.zig` so no image library is needed. `sdl.setAppId`
+  covers desktops that take the icon from a `.desktop` file instead.
 
 ## Next steps
 

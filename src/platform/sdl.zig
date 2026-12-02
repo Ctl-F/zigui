@@ -16,6 +16,7 @@ pub const Error = error{
     RendererFailed,
     TextureFailed,
     PresentFailed,
+    IconFailed,
 };
 
 pub const MouseButton = enum(u8) { left = 1, middle = 2, right = 3, x1 = 4, x2 = 5, _ };
@@ -55,6 +56,14 @@ pub const Event = struct {
 
 pub fn init() Error!void {
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.InitFailed;
+}
+
+/// Name the application to the system. Call before `init`. `id` is a reverse
+/// domain name ("org.example.editor"): Linux desktops match it against a
+/// `.desktop` file, which is where some of them (GNOME on Wayland) take the
+/// window's icon from instead of `Window.setIcon`.
+pub fn setAppId(name: [:0]const u8, version: [:0]const u8, id: [:0]const u8) void {
+    _ = c.SDL_SetAppMetadata(name.ptr, version.ptr, id.ptr);
 }
 
 pub fn quit() void {
@@ -164,6 +173,18 @@ pub const Window = struct {
 
     pub fn setTitle(self: *Window, title: [:0]const u8) void {
         _ = c.SDL_SetWindowTitle(self.handle, title.ptr);
+    }
+
+    /// Set the window's icon from straight-alpha RGBA8 pixels, such as
+    /// `zigui.png.decode` returns. Square, 32 to 256 pixels works everywhere.
+    /// The pixels are copied. Fails where the system takes no icon from the
+    /// program (see `setAppId`).
+    pub fn setIcon(self: *Window, rgba: []const u8, w: u32, h: u32) Error!void {
+        if (w == 0 or h == 0 or rgba.len != @as(usize, w) * h * 4) return error.IconFailed;
+        // SDL only reads from the surface's pixels.
+        const surface = c.SDL_CreateSurfaceFrom(@intCast(w), @intCast(h), c.SDL_PIXELFORMAT_RGBA32, @constCast(rgba.ptr), @intCast(w * 4)) orelse return error.IconFailed;
+        defer c.SDL_DestroySurface(surface);
+        if (!c.SDL_SetWindowIcon(self.handle, surface)) return error.IconFailed;
     }
 
     /// Upload tightly packed RGBA8 pixels (`w` by `h`) and show them.

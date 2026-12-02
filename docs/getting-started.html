@@ -22,6 +22,19 @@
 </ul>
 <p><b>What differs on Windows.</b> The terminal uses ConPTY (Windows 10 1809+). The GPU backend ships SPIR-V shaders only, so it needs Vulkan; the software renderer does not. Programs are console programs, so a console window opens with them. The Windows build is verified by cross-compiling and running under wine, not yet on a real Windows machine; the ConPTY test fails under wine.</p>
 
+<h2 id="icon">Window icon</h2>
+<pre><code>sdl.setAppId("My Editor", "1.0", "org.example.myeditor");   // before sdl.init
+try sdl.init();
+var window = try sdl.Window.create("My Editor", 1200, 800);
+const icon = try zigui.png.decode(gpa, @embedFile("icon.png"));
+defer icon.deinit(gpa);
+window.setIcon(icon.rgba, icon.width, icon.height) catch {};   // not fatal</code></pre>
+<p><code>zigui.png.decode</code> reads grey, RGB, palette and alpha PNGs of up to 8 bits per channel (not interlaced) into straight RGBA8. <code>setIcon</code> copies the pixels and sets the title bar and taskbar icon on Windows and X11. Two limits:</p>
+<ul>
+<li><b>Linux on Wayland</b> takes the icon only if the compositor supports it. GNOME does not: it shows the icon of the installed <code>.desktop</code> file whose name matches the app id, so ship <code>org.example.myeditor.desktop</code> with an <code>Icon=</code> line.</li>
+<li><b>Windows Explorer</b> shows an icon for the <code>.exe</code> file itself only if one is compiled in as a resource (<code>exe.root_module.addWin32ResourceFile</code>); that is separate from the window icon.</li>
+</ul>
+
 <h2>Build and run what exists</h2>
 <pre><code>zig build test           # all tests, no SDL needed
 zig build demo           # IDE-style demo window

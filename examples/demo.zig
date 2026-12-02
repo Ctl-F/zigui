@@ -412,6 +412,20 @@ const Script = struct {
     }
 };
 
+/// A window icon drawn in code: a blue rounded square with a white "Z".
+fn makeIcon(pixels: *[64 * 64 * 4]u8) void {
+    for (0..64) |y| for (0..64) |x| {
+        const xi: i32 = @intCast(x);
+        const yi: i32 = @intCast(y);
+        const cx = @max(12 - xi, xi - 51, 0);
+        const cy = @max(12 - yi, yi - 51, 0);
+        const bar = x >= 18 and x < 46 and ((y >= 16 and y < 23) or (y >= 41 and y < 48));
+        const slash = y >= 23 and y < 41 and x + y >= 58 and x + y < 68;
+        const alpha: u8 = if (cx * cx + cy * cy <= 144) 255 else 0;
+        pixels[(y * 64 + x) * 4 ..][0..4].* = if (bar or slash) .{ 255, 255, 255, 255 } else .{ 0x35, 0x74, 0xf0, alpha };
+    };
+}
+
 /// Shows software frames in the SDL window.
 const WindowPresenter = struct {
     window: *sdl.Window,
@@ -438,6 +452,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
+    sdl.setAppId("zigui demo", "0.1.0", "org.zigui.demo");
     try sdl.init();
     defer sdl.quit();
 
@@ -448,6 +463,9 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
     defer window.destroy();
+    var icon: [64 * 64 * 4]u8 = undefined;
+    makeIcon(&icon);
+    window.setIcon(&icon, 64, 64) catch std.log.info("window icon not taken: {s}", .{sdl.lastError()});
 
     var ui = try Ui.init(gpa);
     ui.clock = sdl.ticksNs;
