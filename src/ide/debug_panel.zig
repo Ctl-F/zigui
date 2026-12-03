@@ -35,6 +35,8 @@ pub const OpenHook = output_panel.OpenHook;
 pub const Options = struct {
     style: Style = .{},
     on_open: ?OpenHook = null,
+    /// What the status line says while nothing is being debugged.
+    idle_text: []const u8 = "Not debugging. F5 builds and starts the program; F9 sets a breakpoint; Ctrl+F7 debugs a comptime block.",
 };
 
 const no_code: u64 = std.math.maxInt(u64);
@@ -45,8 +47,13 @@ pub const DebugPanel = struct {
     gpa: std.mem.Allocator,
     ui: *Ui,
     node: Handle,
-    debugger: *debugger_mod.Debugger,
+    /// Set for a panel made by `create`; a panel made by `createForSession` has only `own_session`.
+    debugger: ?*debugger_mod.Debugger,
+    own_session: ?*session_mod.Session = null,
+    /// What the Stop button does for a session-only panel.
+    on_stop: ?session_mod.ChangeHook = null,
     on_open: ?OpenHook,
+    idle_text: []const u8,
     status: *Label,
     continue_btn: *Button,
     over_btn: *Button,
@@ -66,6 +73,16 @@ pub const DebugPanel = struct {
     stop_seen: u32 = 0,
 
     pub fn create(ui: *Ui, parent: Handle, debugger: *debugger_mod.Debugger, opts: Options) !*DebugPanel {
+        return build(ui, parent, debugger, null, null, opts);
+    }
+
+    /// A panel for a session some other adapter owner drives (an engine's own debug server);
+    /// `on_stop` runs when Stop is pressed.
+    pub fn createForSession(ui: *Ui, parent: Handle, s: *session_mod.Session, on_stop: ?session_mod.ChangeHook, opts: Options) !*DebugPanel {
+        return build(ui, parent, null, s, on_stop, opts);
+    }
+
+    fn build(ui: *Ui, parent: Handle, debugger: ?*debugger_mod.Debugger, own: ?*session_mod.Session, on_stop: ?session_mod.ChangeHook, opts: Options) !*DebugPanel {
         const self = try ui.gpa.create(DebugPanel);
         errdefer ui.gpa.destroy(self);
         var style = opts.style;
@@ -85,7 +102,7 @@ pub const DebugPanel = struct {
         const into_btn = try ui.add(Button, bar, .{ .text = "Step In", .variant = .flat, .style = .{ .padding = pad }, .on_click = .bind(self, onInto) });
         const out_btn = try ui.add(Button, bar, .{ .text = "Step Out", .variant = .flat, .style = .{ .padding = pad }, .on_click = .bind(self, onOut) });
         const stop_btn = try ui.add(Button, bar, .{ .text = "Stop", .variant = .flat, .style = .{ .padding = pad }, .on_click = .bind(self, onStop) });
-        const status = try ui.add(Label, bar, .{ .text = "Not debugging. F5 builds and starts the program; F9 sets a breakpoint; Ctrl+F7 debugs a comptime block.", .style = .{ .grow = 1, .padding = Edges.xy(8, 0) } });
+        const status = try ui.add(Label, bar, .{ .text = opts.idle_text, .style = .{ .grow = 1, .padding = Edges.xy(8, 0) } });
 
         const split = try ui.tree.create(.{ .style = .{ .direction = .row, .gap = Length.px(6), .grow = 1 } });
         try ui.tree.appendChild(node, split);
@@ -119,7 +136,10 @@ pub const DebugPanel = struct {
             .ui = ui,
             .node = node,
             .debugger = debugger,
+            .own_session = own,
+            .on_stop = on_stop,
             .on_open = opts.on_open,
+            .idle_text = opts.idle_text,
             .status = status,
             .continue_btn = continue_btn,
             .over_btn = over_btn,
@@ -153,7 +173,12 @@ pub const DebugPanel = struct {
     }
 
     fn session(self: *const DebugPanel) *session_mod.Session {
-        return self.debugger.session;
+        if (self.debugger) |d| return d.session;
+        return self.own_session.?;
+    }
+
+    fn preparing(self: *const DebugPanel) bool {
+        return if (self.debugger) |d| d.preparing() else false;
     }
 
     /// Show what the session knows now.
@@ -170,15 +195,15 @@ pub const DebugPanel = struct {
 
     fn updateStatus(self: *DebugPanel) void {
         const s = self.session();
-        if (self.debugger.preparing()) {
+        if (self.preparing()) {
             var pb: [200]u8 = undefined;
-            const secs = self.debugger.prepElapsedMs() / 1000;
+            const secs = self.debugger.?.prepElapsedMs() / 1000;
             return self.status.setText(std.fmt.bufPrint(&pb, "Compile-time debug (zigct): reading the build for the module graph... {d}s (once per version of build.zig; the first time compiles the build script)", .{secs}) catch "Compile-time debug (zigct): reading the build...") catch {};
         }
         var buf: [300]u8 = undefined;
         var buf2: [340]u8 = undefined;
         const text0: []const u8 = switch (s.state) {
-            .idle => "Not debugging. F5 builds and starts the program; F9 sets a breakpoint.",
+            .idle => self.idle_text,
             .starting => "Starting the debugger...",
             .running => "Running...",
             .stopped => std.fmt.bufPrint(&buf, "Stopped ({s}{s}{s})", .{ s.stop_reason, if (s.stop_text.len > 0) ": " else "", s.stop_text }) catch "Stopped",
@@ -204,7 +229,7 @@ pub const DebugPanel = struct {
         self.over_btn.setEnabled(stopped);
         self.into_btn.setEnabled(stopped);
         self.out_btn.setEnabled(stopped);
-        self.stop_btn.setEnabled(self.session().active() or self.debugger.preparing());
+        self.stop_btn.setEnabled(self.session().active() or self.preparing());
     }
 
     // ---- stack and breakpoints ----
@@ -403,7 +428,8 @@ pub const DebugPanel = struct {
     }
 
     fn onStop(self: *DebugPanel, _: *event.Event) void {
-        self.debugger.stop();
+        if (self.debugger) |d| return d.stop();
+        if (self.on_stop) |h| h.call(h.ctx);
     }
 };
 

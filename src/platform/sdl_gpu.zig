@@ -139,6 +139,7 @@ pub const GpuBackend = struct {
     /// Create the backend (heap allocated: the `Backend` handle points into it).
     pub fn create(gpa: std.mem.Allocator, opts: Options) Error!*GpuBackend {
         if (!sdl_initialized) {
+            _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
             if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.GpuUnavailable;
             sdl_initialized = true;
         }

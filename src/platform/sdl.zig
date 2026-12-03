@@ -55,6 +55,7 @@ pub const Event = struct {
 };
 
 pub fn init() Error!void {
+    _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) return error.InitFailed;
 }
 
